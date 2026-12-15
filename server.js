@@ -9,6 +9,7 @@ const google = require('./lib/google');
 const stream = require('./lib/stream');
 const overlay = require('./lib/overlay');
 const preview = require('./lib/preview');
+const ticker = require('./lib/ticker');
 const { panelPage, statsPage, channelsPage, settingsPage, overlayPage, loginPage, messagePage } = require('./lib/html');
 const { readForm } = require('./lib/multipart');
 const { parseCairoDateTime, nowHHMM } = require('./lib/time');
@@ -297,6 +298,19 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return redirect(res, '/overlay?notice=' + encodeURIComponent(e.message));
       }
+      // فحص الخبر الجديد فورًا، عشان لو مش بيترسم يبان في اللوحة على طول
+      try {
+        const text = String(fields.text || '').trim();
+        const v = ticker.validateItem(text);
+        const cur = store.getTickerSkipped().filter((x) => x.text !== text);
+        if (!v.ok) cur.push({ text, reason: v.error });
+        store.setTickerSkipped(cur);
+      } catch { /* الفحص مش أساسي للإضافة */ }
+      // لو الشريط مقفول، أول خبر بيشغّله لوحده عشان ما يتحطش خبر ومش يبان
+      const st = store.getSettings();
+      if (st.tickerMode !== 'scroll' && st.tickerMode !== 'fixed') {
+        store.setSettings({ tickerMode: 'scroll' });
+      }
       return redirect(res, '/overlay?saved=1');
     }
 
@@ -514,6 +528,7 @@ const server = http.createServer(async (req, res) => {
           videoThumb: settings.videoThumb
         },
         tickerItems: store.listTickerItems(),
+        skipped: store.getTickerSkipped(),
         previewV: Date.now().toString(36),
         previewLive: preview.hasLiveFrame(),
         role: sess.r,
