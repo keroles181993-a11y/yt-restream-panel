@@ -7,7 +7,7 @@ const path = require('node:path');
 const store = require('./lib/store');
 const google = require('./lib/google');
 const stream = require('./lib/stream');
-const { panelPage, loginPage, messagePage } = require('./lib/html');
+const { panelPage, statsPage, channelsPage, settingsPage, loginPage, messagePage } = require('./lib/html');
 const { readForm } = require('./lib/multipart');
 const { parseCairoDateTime, nowHHMM } = require('./lib/time');
 
@@ -161,31 +161,29 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/auth/google/callback') {
       if (!isFull) return forbid();
+      const oauthNotice = (text) => redirect(res, '/channels?notice=' + encodeURIComponent(text));
       const params = Object.fromEntries(url.searchParams);
       if (params.error) {
-        return send(res, 400, messagePage('الإذن اتلغى', 'جوجل رجّع: ' + params.error));
+        return oauthNotice('الإذن اتلغى. جوجل رجّع: ' + params.error);
       }
       if (!params.code) {
-        return send(res, 400, messagePage('ناقص كود', 'مفيش code في الرابط. ابدأ من /auth/google تاني.'));
+        return oauthNotice('مفيش كود من جوجل. دوس اربط قناة يوتيوب وحاول تاني.');
       }
       const cookies = parseCookies(req);
       if (cookies.ostate && params.state && cookies.ostate !== params.state) {
-        return send(res, 400, messagePage('حالة مش مطابقة', 'الرابط قديم أو مش من نفس المتصفح. جرّب تاني.'));
+        return oauthNotice('الرابط قديم أو مش من نفس المتصفح. جرّب تاني.');
       }
       try {
         const tok = await google.exchangeCode(params.code, redirectUri(req));
         if (!tok.refresh_token) {
-          return send(res, 400, messagePage(
-            'مفيش refresh token',
-            'جوجل مدّاش refresh token. روح لـ myaccount.google.com/permissions واشيل إذن اللوحة، وبعدين اربط تاني من /auth/google.'
-          ));
+          return oauthNotice('جوجل مدّاش refresh token. شيل إذن اللوحة من myaccount.google.com/permissions وبعدين اربط تاني.');
         }
         let channelTitle = null;
         try { channelTitle = await google.getChannel(); } catch { /* مش مشكلة */ }
         store.setAuth({ refreshToken: tok.refresh_token, channelTitle, at: new Date().toISOString() });
-        return redirect(res, '/?ok=1');
+        return redirect(res, '/channels?ok=1');
       } catch (e) {
-        return send(res, 400, messagePage('الإذن فشل', e.message));
+        return oauthNotice('الإذن فشل: ' + e.message);
       }
     }
 
@@ -231,7 +229,7 @@ const server = http.createServer(async (req, res) => {
       if (fields.clear_stream_key) patch.streamKey = '';
       if (fields.clear_client_secret) patch.googleClientSecret = '';
       store.setSettings(patch);
-      return redirect(res, '/?saved=1#settings');
+      return redirect(res, '/settings?saved=1');
     }
 
     if (p === '/destinations/add' && method === 'POST') {
@@ -244,9 +242,9 @@ const server = http.createServer(async (req, res) => {
           serverUrl: fields.server_url,
           key: fields.key
         });
-        return redirect(res, '/?saved=1#settings');
+        return redirect(res, '/channels?saved=1');
       } catch (e) {
-        return redirect(res, '/?notice=' + encodeURIComponent(e.message) + '#settings');
+        return redirect(res, '/channels?notice=' + encodeURIComponent(e.message));
       }
     }
 
@@ -254,7 +252,7 @@ const server = http.createServer(async (req, res) => {
       if (!isFull) return forbid();
       const { fields } = await readForm(req);
       store.deleteDestination(String(fields.id || ''));
-      return redirect(res, '/?saved=1#settings');
+      return redirect(res, '/channels?saved=1');
     }
 
     if (p === '/users/add' && method === 'POST') {
@@ -262,9 +260,9 @@ const server = http.createServer(async (req, res) => {
       const { fields } = await readForm(req);
       try {
         store.addUser(fields.name, fields.password, fields.role);
-        return redirect(res, '/?saved=1#settings');
+        return redirect(res, '/settings?saved=1');
       } catch (e) {
-        return redirect(res, '/?notice=' + encodeURIComponent(e.message) + '#settings');
+        return redirect(res, '/settings?notice=' + encodeURIComponent(e.message));
       }
     }
 
@@ -272,7 +270,7 @@ const server = http.createServer(async (req, res) => {
       if (!isFull) return forbid();
       const { fields } = await readForm(req);
       store.deleteUser(String(fields.id || ''));
-      return redirect(res, '/?saved=1#settings');
+      return redirect(res, '/settings?saved=1');
     }
 
     if (p === '/start' && method === 'POST') {
@@ -294,7 +292,7 @@ const server = http.createServer(async (req, res) => {
       const mode = resolveMode(settings, auth, store.listDestinations());
       const destination = store.getDestination(String(fields.destination_id || ''));
       if (!destination) {
-        return redirect(res, '/?notice=' + encodeURIComponent('اختار وجهة البث الأول (أو ضيفها من الإعدادات)') + '#settings');
+        return redirect(res, '/?notice=' + encodeURIComponent(isFull ? 'اختار وجهة البث الأول، أو ضيفها من صفحة القنوات.' : 'اختار وجهة البث الأول، أو اطلب من المسؤول يضيفها.'));
       }
       // المسار الكامل بيشتغل على يوتيوب بس، ولما بيانات جوجل تكون محفوظة
       const useApi = destination.platform === 'youtube' && mode === 'full';
@@ -319,14 +317,17 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, '/');
     }
 
-    if (p === '/') {
+    const pages = new Map([['/', panelPage], ['/stats', statsPage], ['/channels', channelsPage], ['/settings', settingsPage]]);
+    const renderPage = method === 'GET' && pages.get(p);
+    if (renderPage) {
+      if (p === '/settings' && !isFull) return forbid();
       const auth = store.getAuth();
       const settings = store.getSettings();
       const destinations = store.listDestinations();
       const mode = resolveMode(settings, auth, destinations);
-      const saved = url.searchParams.get('saved') ? 'تم حفظ الإعدادات' : null;
+      const saved = url.searchParams.get('saved') ? (p === '/channels' ? 'تم حفظ الوجهات' : 'تم حفظ الإعدادات') : null;
       const notice = url.searchParams.get('notice') || (url.searchParams.get('ok') ? 'تم ربط القناة' : null) || saved;
-      return send(res, 200, panelPage({
+      return send(res, 200, renderPage({
         sources: store.listSources(),
         status: stream.snapshot(),
         auth,
@@ -345,7 +346,7 @@ const server = http.createServer(async (req, res) => {
         userName: sess.n,
         users: isFull ? store.listUsers() : [],
         notice,
-        noticeKind: url.searchParams.get('notice') ? 'warn' : (saved ? 'ok' : null),
+        noticeKind: url.searchParams.get('notice') ? 'warn' : (saved || url.searchParams.has('ok') ? 'ok' : null),
         redirectUri: redirectUri(req),
         now: nowHHMM()
       }));
