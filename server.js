@@ -94,6 +94,22 @@ function maskSecret(v) {
 }
 
 // الوضع بيتحدد من اللي محفوظ: مفتاح بس = دفع مباشر، مفتاح + جوجل = المسار الكامل
+// بيفحص كل الأخبار الحالية ويعيد تسجيل اللي مش بيترسم، عشان التنبيه يروح لوحده لما يتصلح
+function refreshSkipped() {
+  try {
+    const items = store.listTickerItems().slice(0, 20);
+    const bad = [];
+    for (const it of items) {
+      const v = ticker.validateItem(it.text);
+      if (!v.ok) bad.push({ text: it.text, reason: v.error });
+    }
+    store.setTickerSkipped(bad);
+    return bad;
+  } catch {
+    return store.getTickerSkipped();
+  }
+}
+
 function resolveMode(settings, auth, destinations) {
   const hasGoogleCreds = !!(settings.googleClientId && settings.googleClientSecret);
   const hasDests = Array.isArray(destinations) ? destinations.length > 0 : false;
@@ -254,6 +270,9 @@ const server = http.createServer(async (req, res) => {
       if (typeof fields.logo_position === 'string') {
         patch.logoPosition = ['left', 'right'].includes(fields.logo_position) ? fields.logo_position : 'off';
       }
+      if (typeof fields.logo_size === 'string') {
+        patch.logoSize = ['small', 'medium', 'large'].includes(fields.logo_size) ? fields.logo_size : 'medium';
+      }
       if (typeof fields.ticker_mode === 'string') {
         patch.tickerMode = ['scroll', 'fixed'].includes(fields.ticker_mode) ? fields.ticker_mode : 'off';
       }
@@ -298,20 +317,14 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return redirect(res, '/overlay?notice=' + encodeURIComponent(e.message));
       }
-      // فحص الخبر الجديد فورًا، عشان لو مش بيترسم يبان في اللوحة على طول
-      try {
-        const text = String(fields.text || '').trim();
-        const v = ticker.validateItem(text);
-        const cur = store.getTickerSkipped().filter((x) => x.text !== text);
-        if (!v.ok) cur.push({ text, reason: v.error });
-        store.setTickerSkipped(cur);
-      } catch { /* الفحص مش أساسي للإضافة */ }
+      // فحص الأخبار فورًا، عشان لو خبر مش بيترسم يبان في اللوحة على طول
+      refreshSkipped();
       // لو الشريط مقفول، أول خبر بيشغّله لوحده عشان ما يتحطش خبر ومش يبان
       const st = store.getSettings();
       if (st.tickerMode !== 'scroll' && st.tickerMode !== 'fixed') {
         store.setSettings({ tickerMode: 'scroll' });
       }
-      return redirect(res, '/overlay?saved=1');
+      return redirect(res, '/overlay?added=1#ticker_new');
     }
 
     if (p === '/overlay/items/save' && method === 'POST') {
@@ -322,14 +335,16 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return redirect(res, '/overlay?notice=' + encodeURIComponent(e.message));
       }
-      return redirect(res, '/overlay?saved=1');
+      refreshSkipped();
+      return redirect(res, '/overlay?saved=1#ticker');
     }
 
     if (p === '/overlay/items/delete' && method === 'POST') {
       if (!isFull) return forbid();
       const { fields } = await readForm(req);
       store.deleteTickerItem(String(fields.id || ''));
-      return redirect(res, '/overlay?saved=1');
+      refreshSkipped();
+      return redirect(res, '/overlay?saved=1#ticker');
     }
 
     if (p === '/destinations/add' && method === 'POST') {
@@ -520,6 +535,7 @@ const server = http.createServer(async (req, res) => {
           hasClientSecret: !!settings.googleClientSecret,
           clientSecretMasked: maskSecret(settings.googleClientSecret),
           logoPosition: settings.logoPosition,
+          logoSize: settings.logoSize,
           tickerMode: settings.tickerMode,
           tickerDirection: settings.tickerDirection,
           logoFile: settings.logoFile,
@@ -529,6 +545,7 @@ const server = http.createServer(async (req, res) => {
         },
         tickerItems: store.listTickerItems(),
         skipped: store.getTickerSkipped(),
+        added: url.searchParams.get('added') === '1',
         previewV: Date.now().toString(36),
         previewLive: preview.hasLiveFrame(),
         role: sess.r,
