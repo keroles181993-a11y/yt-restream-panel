@@ -1,0 +1,379 @@
+'use strict';
+
+const http = require('node:http');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const store = require('./lib/store');
+const google = require('./lib/google');
+const stream = require('./lib/stream');
+const { panelPage, loginPage, messagePage } = require('./lib/html');
+const { readForm } = require('./lib/multipart');
+const { parseCairoDateTime, nowHHMM } = require('./lib/time');
+
+// Wispbyte / Pterodactyl بيدّي البورت في SERVER_PORT، وRailway في PORT
+const PORT = Number(process.env.SERVER_PORT || process.env.PORT || 8080);
+const PUBLIC_URL = String(process.env.PUBLIC_URL || '').replace(/\/+$/, '');
+const PANEL_PASSWORD = String(process.env.PANEL_PASSWORD || '');
+const TMP_PASSWORD = crypto.randomBytes(3).toString('hex');
+const PASSWORD = PANEL_PASSWORD || TMP_PASSWORD;
+const SESSION_KEY = crypto.createHash('sha256').update('panel-session:' + PASSWORD).digest();
+
+if (!PANEL_PASSWORD) {
+  console.log('[panel] PANEL_PASSWORD مش متظبط. كلمة سر مؤقتة للدخول: ' + TMP_PASSWORD);
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function signSession(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const mac = crypto.createHmac('sha256', SESSION_KEY).update(body).digest('base64url');
+  return body + '.' + mac;
+}
+
+function readSession(req) {
+  const raw = parseCookies(req).sess;
+  if (!raw || raw.indexOf('.') < 0) return null;
+  const i = raw.lastIndexOf('.');
+  const body = raw.slice(0, i);
+  const mac = raw.slice(i + 1);
+  const expect = crypto.createHmac('sha256', SESSION_KEY).update(body).digest('base64url');
+  const a = Buffer.from(mac);
+  const b = Buffer.from(expect);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (!p || !p.r) return null;
+    return p;
+  } catch {
+    return null;
+  }
+}
+
+function setCookie(res, name, value, maxAge) {
+  const bits = [name + '=' + encodeURIComponent(value), 'Path=/', 'HttpOnly', 'SameSite=Lax'];
+  if (maxAge) bits.push('Max-Age=' + maxAge);
+  res.setHeader('set-cookie', bits.join('; '));
+}
+
+function redirectUri(req) {
+  if (process.env.REDIRECT_URI) return process.env.REDIRECT_URI;
+  if (PUBLIC_URL) return PUBLIC_URL + '/auth/google/callback';
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const proto = req.headers['x-forwarded-proto'] || 'https';
+  return proto + '://' + host + '/auth/google/callback';
+}
+
+function send(res, statusCode, body, type) {
+  const headers = { 'content-type': type || 'text/html; charset=utf-8', 'cache-control': 'no-store' };
+  res.writeHead(statusCode, headers);
+  res.end(body);
+}
+
+function redirect(res, location) {
+  res.writeHead(303, { location, 'cache-control': 'no-store' });
+  res.end();
+}
+
+function maskSecret(v) {
+  const t = String(v || '');
+  if (!t) return '';
+  if (t.length <= 4) return '••••';
+  return '••••' + t.slice(-4);
+}
+
+// الوضع بيتحدد من اللي محفوظ: مفتاح بس = دفع مباشر، مفتاح + جوجل = المسار الكامل
+function resolveMode(settings, auth, destinations) {
+  const hasGoogleCreds = !!(settings.googleClientId && settings.googleClientSecret);
+  const hasDests = Array.isArray(destinations) ? destinations.length > 0 : false;
+  if (hasGoogleCreds && auth && hasDests) return 'full';
+  if (hasDests) return 'direct';
+  if (hasGoogleCreds) return 'oauth-needed';
+  return 'none';
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+  const method = req.method || 'GET';
+
+  try {
+    // فحص صحة للسيرفر، Railway بيستخدمه
+    if (p === '/healthz') {
+      return send(res, 200, 'ok', 'text/plain; charset=utf-8');
+    }
+
+    // ملفات الواجهة (شعار وفافيكون)
+    if (p.startsWith('/assets/')) {
+      const name = path.basename(p);
+      const types = { '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+      const type = types[path.extname(name).toLowerCase()];
+      if (!type) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
+      try {
+        const buf = fs.readFileSync(path.join(__dirname, 'public', name));
+        res.writeHead(200, { 'content-type': type, 'cache-control': 'public, max-age=86400' });
+        return res.end(buf);
+      } catch {
+        return send(res, 404, 'not found', 'text/plain; charset=utf-8');
+      }
+    }
+
+    if (p === '/login') {
+      if (method === 'POST') {
+        const { fields } = await readForm(req);
+        const name = String(fields.name || '').trim();
+        const password = String(fields.password || '');
+        if (!name && password === PASSWORD) {
+          setCookie(res, 'sess', signSession({ n: 'المالك', r: 'full', t: Date.now() }), 60 * 60 * 24 * 30);
+          return redirect(res, '/');
+        }
+        if (name) {
+          const u = store.verifyUser(name, password);
+          if (u) {
+            setCookie(res, 'sess', signSession({ n: u.name, r: u.role, t: Date.now() }), 60 * 60 * 24 * 30);
+            return redirect(res, '/');
+          }
+        }
+        return send(res, 401, loginPage('الاسم أو كلمة السر غلط'));
+      }
+      return send(res, 200, loginPage(null));
+    }
+
+    const sess = readSession(req);
+    if (!sess) return redirect(res, '/login');
+    const isFull = sess.r === 'full';
+    const forbid = () => send(res, 403, messagePage('مش مسموح', 'الحساب ده صلاحيته بث فقط، ومش مسموح له بالتعديل هنا.'));
+
+    if (p === '/auth/google') {
+      if (!isFull) return forbid();
+      const state = crypto.randomBytes(8).toString('hex');
+      setCookie(res, 'ostate', state, 600);
+      return redirect(res, google.authUrl(redirectUri(req), state));
+    }
+
+    if (p === '/auth/google/callback') {
+      if (!isFull) return forbid();
+      const params = Object.fromEntries(url.searchParams);
+      if (params.error) {
+        return send(res, 400, messagePage('الإذن اتلغى', 'جوجل رجّع: ' + params.error));
+      }
+      if (!params.code) {
+        return send(res, 400, messagePage('ناقص كود', 'مفيش code في الرابط. ابدأ من /auth/google تاني.'));
+      }
+      const cookies = parseCookies(req);
+      if (cookies.ostate && params.state && cookies.ostate !== params.state) {
+        return send(res, 400, messagePage('حالة مش مطابقة', 'الرابط قديم أو مش من نفس المتصفح. جرّب تاني.'));
+      }
+      try {
+        const tok = await google.exchangeCode(params.code, redirectUri(req));
+        if (!tok.refresh_token) {
+          return send(res, 400, messagePage(
+            'مفيش refresh token',
+            'جوجل مدّاش refresh token. روح لـ myaccount.google.com/permissions واشيل إذن اللوحة، وبعدين اربط تاني من /auth/google.'
+          ));
+        }
+        let channelTitle = null;
+        try { channelTitle = await google.getChannel(); } catch { /* مش مشكلة */ }
+        store.setAuth({ refreshToken: tok.refresh_token, channelTitle, at: new Date().toISOString() });
+        return redirect(res, '/?ok=1');
+      } catch (e) {
+        return send(res, 400, messagePage('الإذن فشل', e.message));
+      }
+    }
+
+    if (p === '/api/status') {
+      const auth = store.getAuth();
+      const snap = stream.snapshot();
+      snap.auth = auth ? { connected: true, channelTitle: auth.channelTitle || null } : { connected: false };
+      return send(res, 200, JSON.stringify(snap), 'application/json; charset=utf-8');
+    }
+
+    if (p === '/sources/add' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      const name = String(fields.name || '').trim();
+      const srcUrl = String(fields.url || '').trim();
+      if (!name || !srcUrl) return redirect(res, '/?notice=' + encodeURIComponent('الاسم والرابط مطلوبين'));
+      store.addSource(name, srcUrl);
+      return redirect(res, '/');
+    }
+
+    if (p === '/sources/save' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      store.updateSource(String(fields.id || ''), fields.name, fields.url);
+      return redirect(res, '/');
+    }
+
+    if (p === '/sources/delete' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      store.deleteSource(String(fields.id || ''));
+      return redirect(res, '/');
+    }
+
+    if (p === '/settings' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      const patch = {};
+      if (typeof fields.channel_name === 'string') patch.channelName = String(fields.channel_name).trim();
+      if (typeof fields.google_client_id === 'string') patch.googleClientId = String(fields.google_client_id).trim();
+      if (String(fields.stream_key || '').trim()) patch.streamKey = String(fields.stream_key).trim();
+      if (String(fields.google_client_secret || '').trim()) patch.googleClientSecret = String(fields.google_client_secret).trim();
+      if (fields.clear_stream_key) patch.streamKey = '';
+      if (fields.clear_client_secret) patch.googleClientSecret = '';
+      store.setSettings(patch);
+      return redirect(res, '/?saved=1#settings');
+    }
+
+    if (p === '/destinations/add' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      try {
+        store.addDestination({
+          name: fields.name,
+          platform: fields.platform,
+          serverUrl: fields.server_url,
+          key: fields.key
+        });
+        return redirect(res, '/?saved=1#settings');
+      } catch (e) {
+        return redirect(res, '/?notice=' + encodeURIComponent(e.message) + '#settings');
+      }
+    }
+
+    if (p === '/destinations/delete' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      store.deleteDestination(String(fields.id || ''));
+      return redirect(res, '/?saved=1#settings');
+    }
+
+    if (p === '/users/add' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      try {
+        store.addUser(fields.name, fields.password, fields.role);
+        return redirect(res, '/?saved=1#settings');
+      } catch (e) {
+        return redirect(res, '/?notice=' + encodeURIComponent(e.message) + '#settings');
+      }
+    }
+
+    if (p === '/users/delete' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      store.deleteUser(String(fields.id || ''));
+      return redirect(res, '/?saved=1#settings');
+    }
+
+    if (p === '/start' && method === 'POST') {
+      const { fields, files } = await readForm(req);
+      const source = store.getSource(String(fields.source_id || ''));
+      if (!source) {
+        return redirect(res, '/?notice=' + encodeURIComponent('اختار مصدر الأول'));
+      }
+      if (stream.busy()) {
+        return redirect(res, '/?notice=' + encodeURIComponent('في بث شغال بالفعل'));
+      }
+      const parsedEnd = parseCairoDateTime(fields.end_at);
+      if (parsedEnd.error) {
+        return redirect(res, '/?notice=' + encodeURIComponent(parsedEnd.error));
+      }
+      const endAt = parsedEnd.value;
+      const settings = store.getSettings();
+      const auth = store.getAuth();
+      const mode = resolveMode(settings, auth, store.listDestinations());
+      const destination = store.getDestination(String(fields.destination_id || ''));
+      if (!destination) {
+        return redirect(res, '/?notice=' + encodeURIComponent('اختار وجهة البث الأول (أو ضيفها من الإعدادات)') + '#settings');
+      }
+      // المسار الكامل بيشتغل على يوتيوب بس، ولما بيانات جوجل تكون محفوظة
+      const useApi = destination.platform === 'youtube' && mode === 'full';
+      const title = String(fields.title || '').trim() || 'بث مباشر';
+      const description = String(fields.description || '').trim();
+      const privacy = fields.privacy === 'unlisted' ? 'unlisted' : 'public';
+      stream.start({
+        mode: useApi ? 'full' : 'direct',
+        destination,
+        source,
+        title,
+        description,
+        privacy,
+        endAt,
+        thumbnail: files.thumbnail || null
+      }).catch((e) => console.log('[panel] start error: ' + e.message));
+      return redirect(res, '/');
+    }
+
+    if (p === '/stop' && method === 'POST') {
+      stream.stop('طلبت الإيقاف').catch(() => {});
+      return redirect(res, '/');
+    }
+
+    if (p === '/') {
+      const auth = store.getAuth();
+      const settings = store.getSettings();
+      const destinations = store.listDestinations();
+      const mode = resolveMode(settings, auth, destinations);
+      const saved = url.searchParams.get('saved') ? 'تم حفظ الإعدادات' : null;
+      const notice = url.searchParams.get('notice') || (url.searchParams.get('ok') ? 'تم ربط القناة' : null) || saved;
+      return send(res, 200, panelPage({
+        sources: store.listSources(),
+        status: stream.snapshot(),
+        auth,
+        lastBroadcast: store.getLastBroadcast(),
+        mode,
+        destinations,
+        settings: {
+          channelName: settings.channelName,
+          googleClientId: settings.googleClientId,
+          hasStreamKey: !!settings.streamKey,
+          streamKeyMasked: maskSecret(settings.streamKey),
+          hasClientSecret: !!settings.googleClientSecret,
+          clientSecretMasked: maskSecret(settings.googleClientSecret)
+        },
+        role: sess.r,
+        userName: sess.n,
+        users: isFull ? store.listUsers() : [],
+        notice,
+        noticeKind: url.searchParams.get('notice') ? 'warn' : (saved ? 'ok' : null),
+        now: nowHHMM()
+      }));
+    }
+
+    return send(res, 404, messagePage('مش موجود', 'الصفحة دي مش موجودة.'));
+  } catch (e) {
+    console.log('[panel] error: ' + (e && e.stack ? e.stack : e));
+    try {
+      return send(res, 500, messagePage('حصل خطأ', String(e && e.message ? e.message : e)));
+    } catch {
+      return res.end();
+    }
+  }
+});
+
+try { store.migrateDestinations(); } catch (e) { console.log('[panel] migrate: ' + e.message); }
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('[panel] شغال على البورت ' + PORT);
+  stream.resumeOnBoot().catch((e) => console.log('[panel] resume error: ' + e.message));
+});
+
+function shutdown(signal) {
+  // بنقتل ffmpeg بس ونسيب حالة البث على الديسك، عشان أول ما الحاوية تقوم تاني تكمّل لوحدها
+  console.log('[panel] ' + signal + '، بوقف ffmpeg مؤقتًا (البث هيكمل بعد إعادة التشغيل)');
+  try { stream.pauseForRestart(); } catch { /* ignore */ }
+  setTimeout(() => process.exit(0), 1500);
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
