@@ -8,6 +8,7 @@ const store = require('./lib/store');
 const google = require('./lib/google');
 const stream = require('./lib/stream');
 const overlay = require('./lib/overlay');
+const preview = require('./lib/preview');
 const { panelPage, statsPage, channelsPage, settingsPage, overlayPage, loginPage, messagePage } = require('./lib/html');
 const { readForm } = require('./lib/multipart');
 const { parseCairoDateTime, nowHHMM } = require('./lib/time');
@@ -360,6 +361,20 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/start' && method === 'POST') {
       const { fields, files } = await readForm(req);
+      // زرار «احفظ البيانات»: بيحفظ العنوان والوصف والصورة من غير ما يبدأ البث
+      if (String(fields.action || '') === 'save') {
+        store.saveVideoMeta({ title: fields.title, description: fields.description });
+        if (String(fields.clear_thumb || '') === '1') store.clearVideoThumb();
+        const f = files.thumbnail;
+        if (f && f.data && f.data.length) {
+          try {
+            store.saveVideoThumb(f.data, f.type);
+          } catch (e) {
+            return redirect(res, '/?notice=' + encodeURIComponent('الصورة ما اتحفظتش: ' + e.message));
+          }
+        }
+        return redirect(res, '/?notice=' + encodeURIComponent('اتحفظت بيانات الفيديو. هتترفع مع البث الجاي، أو اضغط «طبّق على البث الحالي» لو فيه بث شغال.'));
+      }
       const source = store.getSource(String(fields.source_id || ''));
       if (!source) {
         return redirect(res, '/?notice=' + encodeURIComponent('اختار مصدر الأول'));
@@ -381,8 +396,8 @@ const server = http.createServer(async (req, res) => {
       }
       // المسار الكامل بيشتغل على يوتيوب بس، ولما بيانات جوجل تكون محفوظة
       const useApi = destination.platform === 'youtube' && mode === 'full';
-      const title = String(fields.title || '').trim() || 'بث مباشر';
-      const description = String(fields.description || '').trim();
+      const title = String(fields.title || '').trim() || String(settings.videoTitle || '').trim() || 'بث مباشر';
+      const description = String(fields.description || '').trim() || String(settings.videoDescription || '').trim();
       const privacy = fields.privacy === 'unlisted' ? 'unlisted' : 'public';
       stream.start({
         mode: useApi ? 'full' : 'direct',
@@ -392,7 +407,9 @@ const server = http.createServer(async (req, res) => {
         description,
         privacy,
         endAt,
-        thumbnail: files.thumbnail || null
+        thumbnail: files.thumbnail && files.thumbnail.data && files.thumbnail.data.length
+          ? files.thumbnail
+          : store.getVideoThumb()
       }).catch((e) => console.log('[panel] start error: ' + e.message));
       return redirect(res, '/');
     }
@@ -400,6 +417,67 @@ const server = http.createServer(async (req, res) => {
     if (p === '/stop' && method === 'POST') {
       stream.stop('طلبت الإيقاف').catch(() => {});
       return redirect(res, '/');
+    }
+
+    // الصورة المصغرة المحفوظة
+    if (p === '/video/thumb.png') {
+      const t = store.getVideoThumb();
+      if (!t) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
+      res.writeHead(200, { 'content-type': t.type, 'cache-control': 'no-store' });
+      return res.end(t.data);
+    }
+
+    // فحص الصلاحيات الممنوحة وحالة القناة من جوجل نفسها
+    if (p === '/video/check') {
+      try {
+        const scopes = await google.grantedScopes();
+        const channel = await google.channelStatus();
+        const write = ['https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.force-ssl'];
+        const canWrite = scopes.some((x) => write.includes(x));
+        const verified = channel.longUploadsStatus === 'allowed';
+        return send(res, 200, JSON.stringify({ ok: true, canWrite, verified, channel, scopes }), 'application/json; charset=utf-8');
+      } catch (e) {
+        return send(res, 200, JSON.stringify({ ok: false, error: e.message }), 'application/json; charset=utf-8');
+      }
+    }
+
+    // تطبيق العنوان والوصف والصورة على البث القائم من غير ما نوقفه
+    if (p === '/video/apply' && method === 'POST') {
+      const st = stream.snapshot ? stream.snapshot() : null;
+      const bid = st && st.broadcastId;
+      if (!bid) return redirect(res, '/?notice=' + encodeURIComponent('مفيش بث معمول على يوتيوب دلوقتي. البيانات محفوظة وهتترفع مع البث الجاي.'));
+      const settings2 = store.getSettings();
+      let msg = '';
+      try {
+        await google.updateVideo(bid, { title: settings2.videoTitle || 'بث مباشر', description: settings2.videoDescription || '' });
+        msg = 'العنوان والوصف اتظبطوا على البث الحالي';
+      } catch (e) {
+        return redirect(res, '/?notice=' + encodeURIComponent('يوتيوب رفض تعديل العنوان: ' + e.message));
+      }
+      const t = store.getVideoThumb();
+      if (t) {
+        try {
+          await google.setThumbnail(bid, t.data, t.type);
+          msg += '، والصورة اترفعت';
+        } catch (e) {
+          const why = e.body && e.body.error && e.body.error.errors && e.body.error.errors[0] ? e.body.error.errors[0].reason : '';
+          return redirect(res, '/?notice=' + encodeURIComponent(msg + '. الصورة اترفضت: ' + e.message + (why ? ' (' + why + ')' : '') + ' — غالباً القناة محتاجة تأكيد برقم تليفون.'));
+        }
+      }
+      return redirect(res, '/?notice=' + encodeURIComponent(msg));
+    }
+
+    // صورة واحدة من شاشة البث: نفس اللوجو والشريط اللي الترميز بيرسمهم
+    if (p === '/overlay/preview.png') {
+      let shot;
+      try {
+        shot = preview.get(store.getSettings(), store.listTickerItems());
+        const buf = fs.readFileSync(shot.path);
+        res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'content-length': buf.length });
+        return res.end(buf);
+      } catch (e) {
+        return send(res, 500, messagePage('مش قادر أرسم شاشة البث', String(e && e.message ? e.message : e)));
+      }
     }
 
     const pages = new Map([['/', panelPage], ['/stats', statsPage], ['/channels', channelsPage], ['/settings', settingsPage], ['/overlay', overlayPage]]);
@@ -430,9 +508,14 @@ const server = http.createServer(async (req, res) => {
           logoPosition: settings.logoPosition,
           tickerMode: settings.tickerMode,
           tickerDirection: settings.tickerDirection,
-          logoFile: settings.logoFile
+          logoFile: settings.logoFile,
+          videoTitle: settings.videoTitle,
+          videoDescription: settings.videoDescription,
+          videoThumb: settings.videoThumb
         },
         tickerItems: store.listTickerItems(),
+        previewV: Date.now().toString(36),
+        previewLive: preview.hasLiveFrame(),
         role: sess.r,
         userName: sess.n,
         users: isFull ? store.listUsers() : [],
