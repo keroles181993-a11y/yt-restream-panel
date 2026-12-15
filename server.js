@@ -407,6 +407,39 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // وجهة فيسبوك جاهزة: العنوان الثابت، وبيلزق مفتاحه بعدين في مكانه
+    if (p === '/destinations/facebook' && method === 'POST') {
+      if (!isFull) return forbid();
+      try {
+        store.addDestination({ name: 'فيسبوك', platform: 'facebook', serverUrl: '', key: '' });
+      } catch (e) {
+        return redirect(res, '/channels?notice=' + encodeURIComponent(e.message));
+      }
+      return redirect(res, '/channels?saved=1#channels');
+    }
+
+    // تشغيل/إيقاف وجهة من غير ما الصفحة تترجع تتعبأ
+    if (p === '/destinations/toggle' && method === 'POST') {
+      if (!isFull) return jsonOut(res, { ok: false, error: 'الحساب ده مش مسموح له بالتعديل' }, 403);
+      const { fields } = await readForm(req);
+      const out = store.setDestinationEnabled(String(fields.id || ''), String(fields.enabled || '') === '1');
+      if (!out) return jsonOut(res, { ok: false, error: 'الوجهة مش موجودة' }, 404);
+      return jsonOut(res, { ok: true, enabled: out.enabled });
+    }
+
+    // مفتاح وجهة بيتحفظ أول ما يسيب الخانة، من غير زرار حفظ
+    if (p === '/destinations/key' && method === 'POST') {
+      if (!isFull) return jsonOut(res, { ok: false, error: 'الحساب ده مش مسموح له بالتعديل' }, 403);
+      const { fields } = await readForm(req);
+      try {
+        const out = store.setDestinationKey(String(fields.id || ''), fields.key);
+        if (!out) return jsonOut(res, { ok: false, error: 'الوجهة مش موجودة' }, 404);
+        return jsonOut(res, { ok: true, keyMasked: out.keyMasked });
+      } catch (e) {
+        return jsonOut(res, { ok: false, error: e.message }, 400);
+      }
+    }
+
     if (p === '/destinations/delete' && method === 'POST') {
       if (!isFull) return forbid();
       const { fields } = await readForm(req);
@@ -589,6 +622,7 @@ const server = http.createServer(async (req, res) => {
         },
         tickerItems: store.listTickerItems(),
         skipped: store.getTickerSkipped(),
+        tickerError: store.getTickerError(),
         added: url.searchParams.get('added') === '1',
         previewV: Date.now().toString(36),
         previewLive: preview.hasLiveFrame(),
