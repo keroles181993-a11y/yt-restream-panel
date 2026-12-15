@@ -9,7 +9,6 @@ const google = require('./lib/google');
 const stream = require('./lib/stream');
 const overlay = require('./lib/overlay');
 const preview = require('./lib/preview');
-const previewMode = require('./lib/preview-mode');
 const ticker = require('./lib/ticker');
 const { panelPage, statsPage, channelsPage, settingsPage, overlayPage, loginPage, messagePage } = require('./lib/html');
 
@@ -24,7 +23,6 @@ const PORT = Number(process.env.SERVER_PORT || process.env.PORT || 8080);
 const PUBLIC_URL = String(process.env.PUBLIC_URL || '').replace(/\/+$/, '');
 const PANEL_PASSWORD = String(process.env.PANEL_PASSWORD || '');
 // اللوحة محتاجة تسجيل دخول دايمًا: مفيش أي متغير ولا مسار بيفتح اللوحة من غير جلسة.
-// الاستثناء الوحيد هو /preview (معاينة ببيانات تجريبية ومن غير أي كتابة).
 const TMP_PASSWORD = crypto.randomBytes(3).toString('hex');
 const PASSWORD = PANEL_PASSWORD || TMP_PASSWORD;
 const SESSION_KEY = crypto.createHash('sha256').update('panel-session:' + PASSWORD).digest();
@@ -135,74 +133,6 @@ function renderPanel(pathname, data) {
 
 // ---------- وضع المعاينة: نفس الصفحات ببيانات تجريبية، من غير تسجيل دخول ----------
 
-function previewSend(res, statusCode, body, type) {
-  res.writeHead(statusCode, {
-    'content-type': type || 'text/html; charset=utf-8',
-    'cache-control': 'no-store',
-    'x-robots-tag': 'noindex, nofollow'
-  });
-  res.end(body);
-}
-
-function handlePreview(req, res, url) {
-  const method = req.method || 'GET';
-  const sub = url.pathname.replace(/^\/preview/, '') || '/';
-
-  // مفيش أي إجراء حقيقي جوه المعاينة: بنقرا الجسم وبنرجّع الصفحة مع تنبيه
-  if (method !== 'GET' && method !== 'HEAD') {
-    req.resume();
-    const back = previewMode.pageForAction(sub);
-    return redirect(res, '/preview' + (back === '/' ? '' : back) + '?notice=' + encodeURIComponent('دي معاينة: الإجراء ده مش بيتنفذ، ومفيش أي حاجة بتتحفظ ولا بتتبعت للبث.'));
-  }
-
-  const state = previewMode.pickState(url.searchParams.get('state'));
-
-  // صورة الشريط واللوجو: نفس كود الرسم، بس على الصورة التجريبية مش على فريم بث حقيقي
-  if (sub === '/overlay/preview.png') {
-    try {
-      const shot = preview.get(previewMode.demoOverlaySettings(), previewMode.demoTickerItems(), { sourcePath: preview.SAMPLE });
-      const buf = fs.readFileSync(shot.path);
-      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
-      return res.end(buf);
-    } catch (e) {
-      return previewSend(res, 500, messagePage('مش قادر أرسم شاشة البث', String(e && e.message ? e.message : e)));
-    }
-  }
-
-  // الصورة المصغرة في المعاينة: نفس صورة صفحة الشريط (اللوجو والشريط على فريم تجريبي)
-  // عشان كارت «البث الحالي» في وضع مباشر يبان زي بث حقيقي مش مربع فاضي
-  if (sub === '/video/thumb.png') {
-    try {
-      const shot = preview.get(previewMode.demoOverlaySettings(), previewMode.demoTickerItems(), { sourcePath: preview.SAMPLE });
-      const buf = fs.readFileSync(shot.path);
-      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
-      return res.end(buf);
-    } catch {
-      try {
-        const buf = fs.readFileSync(preview.SAMPLE);
-        res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
-        return res.end(buf);
-      } catch {
-        return previewSend(res, 404, 'not found', 'text/plain; charset=utf-8');
-      }
-    }
-  }
-
-  if (sub === '/api/status') {
-    return jsonOut(res, previewMode.demoStatus(state));
-  }
-
-  const pagePath = previewMode.pageFor(sub);
-  if (!pagePath) {
-    const back = previewMode.pageForAction(sub);
-    return redirect(res, '/preview' + (back === '/' ? '' : back) + '?notice=' + encodeURIComponent('دي معاينة: الخطوة دي مش بتشتغل هنا.'));
-  }
-
-  const notice = url.searchParams.get('notice') || null;
-  const html = renderPanel(pagePath, previewMode.pageData(pagePath, state, { notice, now: nowHHMM() }));
-  return previewSend(res, 200, previewMode.decorate(html, { state, pagePath }));
-}
-
 function resolveMode(settings, auth, destinations) {
   const hasGoogleCreds = !!(settings.googleClientId && settings.googleClientSecret);
   const hasDests = Array.isArray(destinations) ? destinations.length > 0 : false;
@@ -221,11 +151,6 @@ const server = http.createServer(async (req, res) => {
     // فحص صحة للسيرفر، Railway بيستخدمه
     if (p === '/healthz') {
       return send(res, 200, 'ok', 'text/plain; charset=utf-8');
-    }
-
-    // وضع المعاينة: صفحة مفتوحة من غير تسجيل دخول، ببيانات تجريبية، ومفيش فيها أي إجراء حقيقي
-    if (p === '/preview' || p.startsWith('/preview/')) {
-      return handlePreview(req, res, url);
     }
 
     // ملفات الواجهة (شعار وفافيكون)
