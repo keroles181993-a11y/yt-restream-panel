@@ -7,7 +7,8 @@ const path = require('node:path');
 const store = require('./lib/store');
 const google = require('./lib/google');
 const stream = require('./lib/stream');
-const { panelPage, statsPage, channelsPage, settingsPage, loginPage, messagePage } = require('./lib/html');
+const overlay = require('./lib/overlay');
+const { panelPage, statsPage, channelsPage, settingsPage, overlayPage, loginPage, messagePage } = require('./lib/html');
 const { readForm } = require('./lib/multipart');
 const { parseCairoDateTime, nowHHMM } = require('./lib/time');
 
@@ -126,6 +127,18 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // اللوجو الحالي اللي على البث (بيتعرض في صفحة الشريط واللوجو)
+    if (p === '/overlay/logo.png') {
+      const file = overlay.logoPathFor(store.getSettings());
+      try {
+        const buf = fs.readFileSync(file);
+        res.writeHead(200, { 'content-type': file.endsWith('.png') ? 'image/png' : file.endsWith('.webp') ? 'image/webp' : 'image/jpeg', 'cache-control': 'no-store' });
+        return res.end(buf);
+      } catch {
+        return send(res, 404, 'not found', 'text/plain; charset=utf-8');
+      }
+    }
+
     if (p === '/login') {
       if (method === 'POST') {
         const { fields } = await readForm(req);
@@ -232,6 +245,78 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, '/settings?saved=1');
     }
 
+    if (p === '/overlay/save' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      const patch = {};
+      if (typeof fields.logo_position === 'string') {
+        patch.logoPosition = ['left', 'right'].includes(fields.logo_position) ? fields.logo_position : 'off';
+      }
+      if (typeof fields.ticker_mode === 'string') {
+        patch.tickerMode = ['scroll', 'fixed'].includes(fields.ticker_mode) ? fields.ticker_mode : 'off';
+      }
+      if (typeof fields.ticker_direction === 'string') {
+        patch.tickerDirection = fields.ticker_direction === 'rtl' ? 'rtl' : 'ltr';
+      }
+      store.setSettings(patch);
+      return redirect(res, '/overlay?saved=1');
+    }
+
+    if (p === '/overlay/logo' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields, files } = await readForm(req);
+      if (fields.clear_logo) {
+        store.clearLogo();
+        return redirect(res, '/overlay?saved=1');
+      }
+      const f = files.logo;
+      if (!f || !f.data || !f.data.length) {
+        return redirect(res, '/overlay?notice=' + encodeURIComponent('اختار صورة اللوجو الأول'));
+      }
+      const type = String(f.type || '');
+      if (!/^image\/(png|jpeg|webp)$/.test(type)) {
+        return redirect(res, '/overlay?notice=' + encodeURIComponent('الصورة لازم تكون PNG أو JPG أو WebP'));
+      }
+      if (f.data.length > 3 * 1024 * 1024) {
+        return redirect(res, '/overlay?notice=' + encodeURIComponent('الصورة كبيرة، خليها أقل من ٣ ميجا'));
+      }
+      try {
+        store.saveLogo(f.data, type);
+      } catch (e) {
+        return redirect(res, '/overlay?notice=' + encodeURIComponent('مش قادر أحفظ اللوجو: ' + e.message));
+      }
+      return redirect(res, '/overlay?saved=1');
+    }
+
+    if (p === '/overlay/items/add' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      try {
+        store.addTickerItem(fields.text);
+      } catch (e) {
+        return redirect(res, '/overlay?notice=' + encodeURIComponent(e.message));
+      }
+      return redirect(res, '/overlay?saved=1');
+    }
+
+    if (p === '/overlay/items/save' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      try {
+        store.updateTickerItem(String(fields.id || ''), fields.text);
+      } catch (e) {
+        return redirect(res, '/overlay?notice=' + encodeURIComponent(e.message));
+      }
+      return redirect(res, '/overlay?saved=1');
+    }
+
+    if (p === '/overlay/items/delete' && method === 'POST') {
+      if (!isFull) return forbid();
+      const { fields } = await readForm(req);
+      store.deleteTickerItem(String(fields.id || ''));
+      return redirect(res, '/overlay?saved=1');
+    }
+
     if (p === '/destinations/add' && method === 'POST') {
       if (!isFull) return forbid();
       const { fields } = await readForm(req);
@@ -317,7 +402,7 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, '/');
     }
 
-    const pages = new Map([['/', panelPage], ['/stats', statsPage], ['/channels', channelsPage], ['/settings', settingsPage]]);
+    const pages = new Map([['/', panelPage], ['/stats', statsPage], ['/channels', channelsPage], ['/settings', settingsPage], ['/overlay', overlayPage]]);
     const renderPage = method === 'GET' && pages.get(p);
     if (renderPage) {
       if (p === '/settings' && !isFull) return forbid();
@@ -325,7 +410,8 @@ const server = http.createServer(async (req, res) => {
       const settings = store.getSettings();
       const destinations = store.listDestinations();
       const mode = resolveMode(settings, auth, destinations);
-      const saved = url.searchParams.get('saved') ? (p === '/channels' ? 'تم حفظ الوجهات' : 'تم حفظ الإعدادات') : null;
+      const savedText = p === '/channels' ? 'تم حفظ الوجهات' : p === '/overlay' ? 'تم الحفظ' : 'تم حفظ الإعدادات';
+      const saved = url.searchParams.get('saved') ? savedText : null;
       const notice = url.searchParams.get('notice') || (url.searchParams.get('ok') ? 'تم ربط القناة' : null) || saved;
       return send(res, 200, renderPage({
         sources: store.listSources(),
@@ -340,8 +426,13 @@ const server = http.createServer(async (req, res) => {
           hasStreamKey: !!settings.streamKey,
           streamKeyMasked: maskSecret(settings.streamKey),
           hasClientSecret: !!settings.googleClientSecret,
-          clientSecretMasked: maskSecret(settings.googleClientSecret)
+          clientSecretMasked: maskSecret(settings.googleClientSecret),
+          logoPosition: settings.logoPosition,
+          tickerMode: settings.tickerMode,
+          tickerDirection: settings.tickerDirection,
+          logoFile: settings.logoFile
         },
+        tickerItems: store.listTickerItems(),
         role: sess.r,
         userName: sess.n,
         users: isFull ? store.listUsers() : [],
