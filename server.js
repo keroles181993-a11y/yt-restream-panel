@@ -86,6 +86,17 @@ function redirect(res, location) {
   res.end();
 }
 
+// رد JSON للطلبات اللي بتيجي من الصفحة نفسها من غير ما تترجع تتعبأ
+function jsonOut(res, obj, statusCode) {
+  const body = JSON.stringify(obj);
+  res.writeHead(statusCode || 200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(body);
+}
+
+function wantsJson(fields) {
+  return !!(fields && fields._json);
+}
+
 function maskSecret(v) {
   const t = String(v || '');
   if (!t) return '';
@@ -283,6 +294,22 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, '/overlay?saved=1');
     }
 
+    // إعداد واحد بيتغير في مكانه: الصفحة بتبعت الاختيار في الخلفية وما بتترجعش تتعبأ
+    if (p === '/overlay/set' && method === 'POST') {
+      if (!isFull) return jsonOut(res, { ok: false, error: 'الحساب ده مش مسموح له بالتعديل' }, 403);
+      const { fields } = await readForm(req);
+      const field = String(fields.field || '');
+      const value = String(fields.value || '');
+      const patch = {};
+      if (field === 'logo_position') patch.logoPosition = ['left', 'right'].includes(value) ? value : 'off';
+      else if (field === 'logo_size') patch.logoSize = ['small', 'medium', 'large'].includes(value) ? value : 'medium';
+      else if (field === 'ticker_mode') patch.tickerMode = ['scroll', 'fixed'].includes(value) ? value : 'off';
+      else if (field === 'ticker_direction') patch.tickerDirection = value === 'rtl' ? 'rtl' : 'ltr';
+      else return jsonOut(res, { ok: false, error: 'إعداد مش معروف' }, 400);
+      store.setSettings(patch);
+      return jsonOut(res, { ok: true, v: Date.now().toString(36) });
+    }
+
     if (p === '/overlay/logo' && method === 'POST') {
       if (!isFull) return forbid();
       const { fields, files } = await readForm(req);
@@ -312,17 +339,29 @@ const server = http.createServer(async (req, res) => {
     if (p === '/overlay/items/add' && method === 'POST') {
       if (!isFull) return forbid();
       const { fields } = await readForm(req);
+      const asJson = wantsJson(fields);
+      let added = null;
       try {
-        store.addTickerItem(fields.text);
+        added = store.addTickerItem(fields.text);
       } catch (e) {
+        if (asJson) return jsonOut(res, { ok: false, error: e.message }, 400);
         return redirect(res, '/overlay?notice=' + encodeURIComponent(e.message));
       }
       // فحص الأخبار فورًا، عشان لو خبر مش بيترسم يبان في اللوحة على طول
-      refreshSkipped();
+      const skipped = refreshSkipped();
       // لو الشريط مقفول، أول خبر بيشغّله لوحده عشان ما يتحطش خبر ومش يبان
       const st = store.getSettings();
       if (st.tickerMode !== 'scroll' && st.tickerMode !== 'fixed') {
         store.setSettings({ tickerMode: 'scroll' });
+      }
+      if (asJson) {
+        return jsonOut(res, {
+          ok: true,
+          item: { id: added.id, text: added.text },
+          tickerMode: store.getSettings().tickerMode,
+          skipped,
+          v: Date.now().toString(36),
+        });
       }
       return redirect(res, '/overlay?added=1#ticker_new');
     }
@@ -330,20 +369,25 @@ const server = http.createServer(async (req, res) => {
     if (p === '/overlay/items/save' && method === 'POST') {
       if (!isFull) return forbid();
       const { fields } = await readForm(req);
+      const asJson = wantsJson(fields);
       try {
         store.updateTickerItem(String(fields.id || ''), fields.text);
       } catch (e) {
+        if (asJson) return jsonOut(res, { ok: false, error: e.message }, 400);
         return redirect(res, '/overlay?notice=' + encodeURIComponent(e.message));
       }
-      refreshSkipped();
+      const skipped = refreshSkipped();
+      if (asJson) return jsonOut(res, { ok: true, skipped, v: Date.now().toString(36) });
       return redirect(res, '/overlay?saved=1#ticker');
     }
 
     if (p === '/overlay/items/delete' && method === 'POST') {
       if (!isFull) return forbid();
       const { fields } = await readForm(req);
+      const asJson = wantsJson(fields);
       store.deleteTickerItem(String(fields.id || ''));
-      refreshSkipped();
+      const skipped = refreshSkipped();
+      if (asJson) return jsonOut(res, { ok: true, skipped, v: Date.now().toString(36) });
       return redirect(res, '/overlay?saved=1#ticker');
     }
 
