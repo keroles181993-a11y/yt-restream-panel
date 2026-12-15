@@ -346,6 +346,7 @@ const server = http.createServer(async (req, res) => {
         users: isFull ? store.listUsers() : [],
         notice,
         noticeKind: url.searchParams.get('notice') ? 'warn' : (saved ? 'ok' : null),
+        redirectUri: redirectUri(req),
         now: nowHHMM()
       }));
     }
