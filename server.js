@@ -23,6 +23,8 @@ const { parseCairoDateTime, nowHHMM } = require('./lib/time');
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT || 8080);
 const PUBLIC_URL = String(process.env.PUBLIC_URL || '').replace(/\/+$/, '');
 const PANEL_PASSWORD = String(process.env.PANEL_PASSWORD || '');
+// اللوحة محتاجة تسجيل دخول دايمًا: مفيش أي متغير ولا مسار بيفتح اللوحة من غير جلسة.
+// الاستثناء الوحيد هو /preview (معاينة ببيانات تجريبية ومن غير أي كتابة).
 const TMP_PASSWORD = crypto.randomBytes(3).toString('hex');
 const PASSWORD = PANEL_PASSWORD || TMP_PASSWORD;
 const SESSION_KEY = crypto.createHash('sha256').update('panel-session:' + PASSWORD).digest();
@@ -167,14 +169,22 @@ function handlePreview(req, res, url) {
     }
   }
 
-  // الصورة المصغرة المحفوظة في المعاينة: صورة تجريبية من ملفات اللوحة نفسها
+  // الصورة المصغرة في المعاينة: نفس صورة صفحة الشريط (اللوجو والشريط على فريم تجريبي)
+  // عشان كارت «البث الحالي» في وضع مباشر يبان زي بث حقيقي مش مربع فاضي
   if (sub === '/video/thumb.png') {
     try {
-      const buf = fs.readFileSync(path.join(__dirname, 'public', 'preview-sample.jpg'));
-      res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
+      const shot = preview.get(previewMode.demoOverlaySettings(), previewMode.demoTickerItems(), { sourcePath: preview.SAMPLE });
+      const buf = fs.readFileSync(shot.path);
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
       return res.end(buf);
     } catch {
-      return previewSend(res, 404, 'not found', 'text/plain; charset=utf-8');
+      try {
+        const buf = fs.readFileSync(preview.SAMPLE);
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
+        return res.end(buf);
+      } catch {
+        return previewSend(res, 404, 'not found', 'text/plain; charset=utf-8');
+      }
     }
   }
 
@@ -246,6 +256,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/login') {
+      // شاشة الدخول دايمًا موجودة، مفيش أي طريقة تفتح اللوحة من غيرها
       if (method === 'POST') {
         const { fields } = await readForm(req);
         const name = String(fields.name || '').trim();
@@ -266,6 +277,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, loginPage(null));
     }
 
+    // كل صفحة وكل إجراء تحت بيرجّع للدخول لو مفيش جلسة
     const sess = readSession(req);
     if (!sess) return redirect(res, '/login');
     const isFull = sess.r === 'full';
@@ -667,6 +679,7 @@ const server = http.createServer(async (req, res) => {
     if (renderPage) {
       if (p === '/settings' && !isFull) return forbid();
       const auth = store.getAuth();
+      const authForPage = auth;
       const settings = store.getSettings();
       const destinations = store.listDestinations();
       const mode = resolveMode(settings, auth, destinations);
@@ -676,7 +689,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, renderPage({
         sources: store.listSources(),
         status: stream.snapshot(),
-        auth,
+        auth: authForPage,
         lastBroadcast: store.getLastBroadcast(),
         mode,
         destinations,
