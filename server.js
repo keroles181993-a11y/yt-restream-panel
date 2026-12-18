@@ -340,6 +340,18 @@ async function handle(req, res) {
   // --- البدء والإيقاف
   if (p === '/start' && method === 'POST') {
     const { fields } = await form(req);
+    // زر «احفظ البيانات» جوه نفس الفورم: بيحفظ وخلاص، مايبدأش بث
+    if (String(fields.action || '') === 'save') {
+      store.saveVideoMeta({
+        title: String(fields.title || ''),
+        description: String(fields.description || ''),
+        privacy: String(fields.privacy || '')
+      });
+      return redirect(res, notice('/', 'بيانات الفيديو اتحفظت'));
+    }
+    const wanted = String(fields.action || '');
+    const computed = scheduler.modeFor(store.getSettings(), store.getAuth(), store.listDestinations());
+    const mode = (wanted === 'full' || wanted === 'direct') ? wanted : (computed === 'full' ? 'full' : 'direct');
     try {
       await stream.start({
         sourceId: String(fields.source_id || ''),
@@ -348,7 +360,7 @@ async function handle(req, res) {
         description: String(fields.description || '') || undefined,
         privacy: String(fields.privacy || '') || undefined,
         endAt: fields.end_at ? String(fields.end_at) : undefined,
-        mode: String(fields.action || '') === 'full' ? 'full' : 'direct'
+        mode
       });
       return redirect(res, notice('/', 'البث بدأ'));
     } catch (e) {
@@ -614,7 +626,11 @@ async function handle(req, res) {
   // --- فيديو يوتيوب
   if (p === '/video/apply' && method === 'POST') {
     const { fields } = await form(req);
-    store.saveVideoMeta({ title: String(fields.title || ''), description: String(fields.description || '') });
+    store.saveVideoMeta({
+      title: String(fields.title || ''),
+      description: String(fields.description || ''),
+      privacy: String(fields.privacy || '')
+    });
     return redirect(res, notice('/', 'بيانات الفيديو اتحفظت'));
   }
   if (p === '/video/check' && method === 'POST') {

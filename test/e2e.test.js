@@ -39,7 +39,8 @@ const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     PORT: String(PORT),
     SESSION_SECRET: 'e2e-secret',
     PANEL_PASSWORD: OWNER,
-    YT_DLP_BIN: '/bin/false'
+    YT_DLP_BIN: '/bin/false',
+    GOOGLE_FAKE: path.join(dataDir, 'google-calls.jsonl')
   }),
   stdio: ['ignore', 'pipe', 'pipe']
 });
@@ -180,6 +181,36 @@ function shot(name, html) {
     // 6) ملف الحالة ما اتغيّرش
     const after = crypto.createHash('sha256').update(fs.readFileSync(statePath)).digest('hex');
     check('state.json unchanged by booting and browsing', before === after, before + ' vs ' + after);
+
+    // 4c) وضع البث: الزر بيحمل الوضع، والخصوصية بتوصل لجوجل صح
+    const startHtml = (await req('/')).text;
+    check('start button carries full mode', /name="action" value="full"/.test(startHtml));
+    check('privacy select has private, unlisted and public',
+      /value="private"/.test(startHtml) && /value="unlisted"/.test(startHtml) && /value="public"/.test(startHtml));
+    check('unlisted is the default privacy',
+      /<option value="unlisted" selected/.test(startHtml) && !/<option value="public" selected/.test(startHtml));
+    check('save button posts to the video route, not to start',
+      /formaction="\/video\/apply"/.test(startHtml));
+
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    const SRC_ID = st.sources[0].id;
+    const YT_ID = (st.destinations.find((d) => d.platform === 'youtube') || st.destinations[0]).id;
+    const gfile = path.join(dataDir, 'google-calls.jsonl');
+    const calls = () => fs.existsSync(gfile) ? fs.readFileSync(gfile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+
+    await req('/start', form({ source_id: SRC_ID, destination_id: YT_ID, title: 'تجربة', privacy: 'unlisted', action: 'full' }));
+    let c = calls();
+    check('full mode calls the google path', c.length === 1, String(c.length));
+    check('unlisted reaches google as unlisted', c[0] && c[0].privacy === 'unlisted', c[0] && c[0].privacy);
+
+    await req('/start', form({ source_id: SRC_ID, destination_id: YT_ID, title: 'تجربة', privacy: 'private', action: 'full' }));
+    c = calls();
+    check('private reaches google as private', c.length === 2 && c[1].privacy === 'private', JSON.stringify(c[1] || null));
+
+    await req('/start', form({ source_id: SRC_ID, destination_id: YT_ID, title: 'محفوظ', description: 'وصف', privacy: 'public', action: 'save' }));
+    c = calls();
+    check('save does not start a broadcast', c.length === 2, String(c.length));
+
 
     console.log('\n' + (results - failed) + '/' + results + ' checks passed');
     console.log('state sha256 ' + before);
