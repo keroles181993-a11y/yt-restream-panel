@@ -112,6 +112,24 @@ const results = [];
   if (!caps.initialBurst && pacing.includes('initial_burst')) { console.error('FAIL pacing asks for a missing option'); process.exitCode = 1; }
 }
 
+// الخرج اللي بيقف يكتب: القرار والاستعادة
+{
+  const st = require('../lib/stream');
+  const a = st.outputStallDecision({ bytes: 100, lastBytes: 100, lastBytesAt: 1000, now: 30000, threshold: 20000 });
+  const b = st.outputStallDecision({ bytes: 200, lastBytes: 100, lastBytesAt: 1000, now: 30000, threshold: 20000 });
+  const c = st.outputStallDecision({ bytes: 100, lastBytes: 100, lastBytesAt: 29000, now: 30000, threshold: 20000 });
+  const d = st.outputStallDecision({ bytes: 0, lastBytes: 0, lastBytesAt: 0, now: 99999, threshold: 20000 });
+  console.log('  ok check: output stall ->', a, b, c, d);
+  if (a !== 'stalled') { console.error('FAIL frozen bytes are not detected'); process.exitCode = 1; }
+  if (b !== 'progress') { console.error('FAIL growing bytes are not progress'); process.exitCode = 1; }
+  if (c !== 'wait') { console.error('FAIL a recent write is not stalled'); process.exitCode = 1; }
+  if (d !== 'ignore') { console.error('FAIL zero bytes should be ignored'); process.exitCode = 1; }
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
+  const wired = src.includes('function onOutputStall()') && src.includes('suppressExit') && src.includes('MAX_OUTPUT_RESTARTS');
+  console.log('  ok check: restart wiring ->', wired);
+  if (!wired) { console.error('FAIL the output stall does not restart or is unbounded'); process.exitCode = 1; }
+}
+
 // إعادة التشغيل: مفيش بث تلقائي، والمراقب بيوقف بدل ما يجري في الفراغ
 {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
