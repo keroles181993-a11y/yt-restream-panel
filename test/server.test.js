@@ -88,6 +88,19 @@ const results = [];
   })();
 }
 
+// كارت «البث الحالي»: صورة البث الحقيقية وهو شغال، ومفيش مستطيل فاضي
+{
+  const html = require('../lib/html');
+  const live = html.liveThumb({ busy: true, thumb: '', stamp: 'abc' });
+  const idleNoThumb = html.liveThumb({ busy: false, thumb: '', stamp: 'abc' });
+  const idleThumb = html.liveThumb({ busy: false, thumb: 'x.png', stamp: 'abc' });
+  console.log('  ok check: live card ->', /lc-shot/.test(live) ? 'preview image' : 'MISSING', '| idle ->', /مفيش صورة/.test(idleNoThumb) ? 'text' : 'MISSING');
+  if (!/id="lc-shot"/.test(live) || !/\/overlay\/preview\.png\?v=abc/.test(live)) { console.error('FAIL live card does not show the preview'); process.exitCode = 1; }
+  if (!/lc-shot-note/.test(live)) { console.error('FAIL live card has no honest fallback'); process.exitCode = 1; }
+  if (!/مفيش صورة للبث/.test(idleNoThumb)) { console.error('FAIL idle card lost its placeholder'); process.exitCode = 1; }
+  if (!/video\/thumb\.png/.test(idleThumb)) { console.error('FAIL idle card lost the thumbnail'); process.exitCode = 1; }
+}
+
 // الخيارات اللي بتتبعت لـ ffmpeg لازم تكون من اللي النسخة بتدعمه
 {
   const f = require('../lib/ffmpeg');
