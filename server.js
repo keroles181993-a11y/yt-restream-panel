@@ -134,21 +134,41 @@ async function form(req, limit) {
 
 // ------------------------------------------------------------------ صفحات
 
+function cairoNow() {
+  // "2026-12-18 07:44" بتوقيت القاهرة — القوالب بتعرضه كنص جاهز
+  return new Date().toLocaleString('sv-SE', { timeZone: 'Africa/Cairo' }).slice(0, 16);
+}
+
 function pageData(req, session, extra) {
   const status = stream.snapshot();
+  const settings = store.getSettings();
+  const destinations = store.listDestinations();
+  const auth = store.getAuth();
+  const mode = scheduler.modeFor(settings, auth, destinations);
+  // السر مبيتبعتش للقالب أبدًا؛ القالب بيسأل «متسجل ولا لأ» بس.
+  const view = Object.assign({}, settings, { hasClientSecret: !!settings.googleClientSecret });
+  delete view.googleClientSecret;
+  const policy = security.sessionPolicy({});
+  const sessionView = session
+    ? {
+      expiresAt: new Date(security.sessionExpiresAt({ iat: session.iat, seen: session.seen }, policy)).toISOString(),
+      ttlHours: Math.round(policy.absoluteTtlMs / 3600000)
+    }
+    : null;
   return Object.assign({
     sources: store.listSources(),
-    destinations: store.listDestinations(),
-    settings: store.getSettings(),
+    destinations,
+    settings: view,
     status,
-    auth: store.getAuth(),
+    auth,
     users: store.listUsers(),
     schedules: store.listSchedules(),
-    mode: 'direct',
-    isFull: false,
+    mode,
+    isFull: !!session && (session.role === 'owner' || session.role === 'full'),
+    session: sessionView,
     role: session ? session.role : 'owner',
     userName: session ? session.name : null,
-    now: new Date(),
+    now: cairoNow(),
     build: buildinfo.info(),
     buildLine: buildinfo.line(),
     skipped: [],
@@ -267,7 +287,7 @@ async function handle(req, res) {
   if (p === '/settings' && method === 'GET') {
     const data = pageData(req, session, {
       notice: q.get('notice'), noticeKind: q.get('kind'),
-      redirectUri: redirectUri(req), session, backups: store.listBackups()
+      redirectUri: redirectUri(req), backups: store.listBackups()
     });
     return sendHtml(res, 200, html.settingsPage(data));
   }
@@ -297,6 +317,16 @@ async function handle(req, res) {
       history: store.listBroadcastRecords(), resource: null
     });
     return sendHtml(res, 200, html.statsPage(data));
+  }
+  if (p === '/overlay/preview.png' && method === 'GET') {
+    try {
+      const info = preview.get(store.getSettings(), store.listTickerItems(), {});
+      const buf = fs.readFileSync(info.path);
+      return send(res, 200, buf, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+    } catch (e) {
+      console.log('preview failed: ' + logsafe.line(e.message, 200));
+      return send(res, 500, 'preview failed', { 'Content-Type': 'text/plain; charset=utf-8' });
+    }
   }
   if (p === '/api/status') {
     const s = stream.snapshot();
