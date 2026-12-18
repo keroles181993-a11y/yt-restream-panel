@@ -88,6 +88,17 @@ const results = [];
   })();
 }
 
+// الخيارات اللي بتتبعت لـ ffmpeg لازم تكون من اللي النسخة بتدعمه
+{
+  const f = require('../lib/ffmpeg');
+  const caps = f.capabilities();
+  const pacing = f.pacingArgsFor(caps).join(' ');
+  console.log('  ok check: ffmpeg', caps.version, '| readrate', caps.readrate, '| burst', caps.initialBurst, '| pacing:', pacing);
+  if (caps.readrate && !pacing.includes('-readrate')) { console.error('FAIL pacing ignores readrate'); process.exitCode = 1; }
+  if (!caps.readrate && pacing !== '-re') { console.error('FAIL pacing should fall back to -re'); process.exitCode = 1; }
+  if (!caps.initialBurst && pacing.includes('initial_burst')) { console.error('FAIL pacing asks for a missing option'); process.exitCode = 1; }
+}
+
 // نسخة ffmpeg واحدة: لازم launch تقتل اللي قبلها قبل ما تشغّل
 {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');

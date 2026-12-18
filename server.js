@@ -197,7 +197,9 @@ async function handle(req, res) {
       status: stream.snapshot().status,
       uptimeSec: Math.round(process.uptime()),
       rssMb: Math.round(process.memoryUsage().rss / 1048576),
-      commit: b.short
+      commit: b.short,
+      ffmpeg: ffmpegCaps().version,
+      pacing: ffmpegCaps().readrate ? (ffmpegCaps().initialBurst ? 'readrate+burst' : 'readrate') : 're'
     });
   }
   if (p === '/version') {
@@ -348,6 +350,16 @@ async function handle(req, res) {
       // نفس مصدر الحقيقة للمدة اللي الكارت بيستخدمه، واللوج اللي التاب بيعرضه
       uptimeSec: s.startedAt ? Math.max(0, Math.round((Date.now() - new Date(s.startedAt).getTime()) / 1000)) : 0,
       log: Array.isArray(s.log) ? s.log.slice(-60) : [],
+      alerts: html.alertsFor({
+        settings: store.getSettings(),
+        auth: store.getAuth(),
+        destinations: store.listDestinations(),
+        status: s,
+        skipped: [],
+        tickerError: null,
+        tickerItems: store.listTickerItems(),
+        mode: scheduler.modeFor(store.getSettings(), store.getAuth(), store.listDestinations())
+      }),
       build: buildinfo.info()
     });
   }
@@ -673,6 +685,10 @@ async function handle(req, res) {
 }
 
 // نسخة احتياطية من غير أسرار: مفاتيح البث وكلام جوجل السري بيتشالوا.
+function ffmpegCaps() {
+  try { return require('./lib/ffmpeg').capabilities(); } catch { return { version: null, readrate: false, initialBurst: false }; }
+}
+
 function publicBackup() {
   const raw = JSON.parse(store.exportState());
   const scrubDest = (list) => (list || []).map((d) => Object.assign({}, d, {

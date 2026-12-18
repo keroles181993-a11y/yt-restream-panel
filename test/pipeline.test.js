@@ -190,8 +190,23 @@ if (failures.length) {
 {
   const hls = pipeline.inputArgs('https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1/a.m3u8?x=1').join(' ');
   check('hls input starts at the live edge', () => { assert.ok(hls.includes('-live_start_index -1'), hls); });
-  check('hls input paces at 1.0 from the first packet', () => { assert.ok(hls.includes('-readrate 1') && hls.includes('-readrate_initial_burst 0'), hls); });
-  check('hls input no longer relies on bare -re', () => { assert.ok(!/ -re /.test(' ' + hls + ' '), hls); });
+  check('hls input never asks for an option the binary lacks', () => {
+    const f = require('../lib/ffmpeg');
+    const caps = f.capabilities();
+    if (caps.initialBurst) assert.ok(hls.includes('-readrate_initial_burst 0'), hls);
+    else assert.ok(!hls.includes('readrate_initial_burst'), hls);
+  });
+  check('pacing is chosen from the binary itself', () => {
+    const f = require('../lib/ffmpeg');
+    assert.deepStrictEqual(f.pacingArgsFor({ readrate: true, initialBurst: true }), ['-readrate', '1', '-readrate_initial_burst', '0']);
+    assert.deepStrictEqual(f.pacingArgsFor({ readrate: true, initialBurst: false }), ['-readrate', '1']);
+    assert.deepStrictEqual(f.pacingArgsFor({ readrate: false }), ['-re']);
+  });
+  check('ffmpeg 5 style (no readrate) falls back to -re only', () => {
+    const f = require('../lib/ffmpeg');
+    const args = f.pacingArgsFor({ readrate: false, initialBurst: false });
+    assert.ok(args.length === 1 && args[0] === '-re', args.join(' '));
+  });
   const rtmp = pipeline.inputArgs('rtmp://a.example/live/key').join(' ');
   check('a non-hls input does not get hls options', () => { assert.ok(!rtmp.includes('live_start_index'), rtmp); });
   check('isHlsUrl knows a manifest when it sees one', () => {
