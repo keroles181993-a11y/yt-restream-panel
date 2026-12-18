@@ -98,7 +98,10 @@ const results = [];
   if (!/id="lc-shot"/.test(live) || !/\/overlay\/preview\.png\?v=abc/.test(live)) { console.error('FAIL live card does not show the preview'); process.exitCode = 1; }
   if (!/lc-shot-note/.test(live)) { console.error('FAIL live card has no honest fallback'); process.exitCode = 1; }
   if (!/مفيش صورة للبث/.test(idleNoThumb)) { console.error('FAIL idle card lost its placeholder'); process.exitCode = 1; }
+  if (/<img/.test(idleNoThumb)) { console.error('FAIL idle card renders an img with no picture to show'); process.exitCode = 1; }
   if (!/video\/thumb\.png/.test(idleThumb)) { console.error('FAIL idle card lost the thumbnail'); process.exitCode = 1; }
+  if (!/onerror=/.test(idleThumb) || !/this\.remove\(\)/.test(idleThumb)) { console.error('FAIL a broken thumbnail would leave a broken icon'); process.exitCode = 1; }
+  if (!/this\.remove\(\)/.test(live)) { console.error('FAIL a failed preview is hidden instead of removed'); process.exitCode = 1; }
 }
 
 // الخيارات اللي بتتبعت لـ ffmpeg لازم تكون من اللي النسخة بتدعمه
