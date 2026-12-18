@@ -318,6 +318,18 @@ async function handle(req, res) {
     });
     return sendHtml(res, 200, html.statsPage(data));
   }
+  if (p === '/standby/image' && method === 'GET') {
+    const name = String(store.getSettings().fallbackImage || '');
+    if (!name) return send(res, 404, '');
+    const file = path.join(process.env.DATA_DIR || path.join(__dirname, 'data'), path.basename(name));
+    try {
+      const buf = fs.readFileSync(file);
+      const type = /\.png$/i.test(file) ? 'image/png' : (/\.webp$/i.test(file) ? 'image/webp' : 'image/jpeg');
+      return send(res, 200, buf, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+    } catch {
+      return send(res, 404, '');
+    }
+  }
   if (p === '/overlay/preview.png' && method === 'GET') {
     try {
       const info = preview.get(store.getSettings(), store.listTickerItems(), {});
@@ -378,9 +390,10 @@ async function handle(req, res) {
     try {
       const v = await sourceurl.validateSourceUrl(String(fields.url || ''));
       if (!v.ok) throw new Error(v.reason || 'الرابط مش مقبول');
-      store.addSource(String(fields.name || '').trim() || 'مصدر', v.url);
-      return redirect(res, notice('/', 'المصدر اتضاف'));
-    } catch (e) { return redirect(res, notice('/', e.message, 'err')); }
+      const name = String(fields.name || '').trim() || 'مصدر';
+      store.addSource(name, v.url);
+      return redirect(res, notice('/source', 'المصدر «' + name + '» اتحفظ'));
+    } catch (e) { return redirect(res, notice('/source', e.message, 'err')); }
   }
   if (p === '/sources/save' && method === 'POST') {
     const { fields } = await form(req);
@@ -388,13 +401,13 @@ async function handle(req, res) {
       const v = await sourceurl.validateSourceUrl(String(fields.url || ''));
       if (!v.ok) throw new Error(v.reason || 'الرابط مش مقبول');
       store.updateSource(String(fields.id || ''), String(fields.name || '').trim(), v.url);
-      return redirect(res, notice('/', 'المصدر اتحدّث'));
-    } catch (e) { return redirect(res, notice('/', e.message, 'err')); }
+      return redirect(res, notice('/source', 'المصدر اتحدّث'));
+    } catch (e) { return redirect(res, notice('/source', e.message, 'err')); }
   }
   if (p === '/sources/delete' && method === 'POST') {
     const { fields } = await form(req);
     store.deleteSource(String(fields.id || ''));
-    return redirect(res, notice('/', 'المصدر اتشال'));
+    return redirect(res, notice('/source', 'المصدر اتشال'));
   }
   if ((p === '/source/test' || p === '/source/ytest') && method === 'POST') {
     const { fields } = await form(req);
@@ -407,8 +420,9 @@ async function handle(req, res) {
       const v = await sourceurl.validateSourceUrl(url);
       if (!v.ok) return sendJson(res, 200, { ok: false, reason: v.reason });
       if (p === '/source/ytest' && ytsource.isSupportedSourceUrl(v.url)) {
-        const r = await ytsource.probe(v.url, { timeoutMs: 45000 });
-        return sendJson(res, 200, r);
+        // بنشغّل ffmpeg فعليًا: الصوت اللي بيوصل بيتقاس بالسمع مش بوصف الصيغة
+        const r = await ytsource.probe(v.url, { timeoutMs: 60000, ffmpegCheck: true, readSeconds: 3 });
+        return sendJson(res, 200, ytsource.resultForUi(r));
       }
       const r = await probe.testSource(v.url, { timeoutMs: 25000 });
       return sendJson(res, 200, r);
@@ -429,12 +443,12 @@ async function handle(req, res) {
     const { fields } = await form(req, 2 * 1024 * 1024);
     try {
       const r = ytsource.saveCookies(String(fields.cookies || fields.text || ''));
-      return redirect(res, notice('/', r && r.ok === false ? (r.reason || 'الكوكيز مش مقبولة') : 'الكوكيز اتحفظت', r && r.ok === false ? 'err' : 'ok'));
-    } catch (e) { return redirect(res, notice('/', e.message, 'err')); }
+      return redirect(res, notice('/source', r && r.ok === false ? (r.reason || r.error || 'الكوكيز مش مقبولة') : 'الكوكيز اتحفظت', r && r.ok === false ? 'err' : 'ok'));
+    } catch (e) { return redirect(res, notice('/source', e.message, 'err')); }
   }
   if (p === '/source/ytcookies/clear' && method === 'POST') {
     try { ytsource.clearCookies(); } catch { /* ignore */ }
-    return redirect(res, notice('/', 'الكوكيز اتشالت'));
+    return redirect(res, notice('/source', 'الكوكيز اتشالت'));
   }
 
   // --- الوجهات
@@ -600,13 +614,13 @@ async function handle(req, res) {
         destinationId: String(fields.destination_id || ''),
         title: String(fields.title || '')
       });
-      return redirect(res, notice('/', 'الموعد اتضاف'));
-    } catch (e) { return redirect(res, notice('/', e.message, 'err')); }
+      return redirect(res, notice('/schedule', 'الموعد اتضاف'));
+    } catch (e) { return redirect(res, notice('/schedule', e.message, 'err')); }
   }
   if (p === '/schedules/delete' && method === 'POST') {
     const { fields } = await form(req);
     store.deleteSchedule(String(fields.id || ''));
-    return redirect(res, notice('/', 'الموعد اتشال'));
+    return redirect(res, notice('/schedule', 'الموعد اتشال'));
   }
 
   // --- المستخدمين

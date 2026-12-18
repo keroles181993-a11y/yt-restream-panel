@@ -167,6 +167,7 @@ function shot(name, html) {
       const navCount = (r.text.match(/class="nav-item/g) || []).length;
       check('nav has all 7 items on ' + p, navCount === 7, String(navCount));
       check('no raw JS date on ' + p, !/GMT\+\d|Invalid Date/.test(r.text));
+      check('no english placeholder words on ' + p, !/unknown|undefined|NaN|Choose File|No file chosen/.test(r.text));
       check('clock line is formatted on ' + p, !/الساعة دلوقتي: <b>[^<]*\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/.test(r.text));
     }
     const strip = await req('/');
@@ -210,6 +211,31 @@ function shot(name, html) {
     await req('/start', form({ source_id: SRC_ID, destination_id: YT_ID, title: 'محفوظ', description: 'وصف', privacy: 'public', action: 'save' }));
     c = calls();
     check('save does not start a broadcast', c.length === 2, String(c.length));
+
+    // 4d) كل حفظ بيرجع لنفس التاب برسالة واضحة
+    const addSrc = await req('/sources/add', form({ name: 'مصدر تاني', url: 'https://www.youtube.com/live/S7tvBkQx2H8' }));
+    check('adding a source returns to the source tab', addSrc.status === 303 && /^\/source/.test(String(addSrc.location || '')), String(addSrc.location));
+    const srcPage = await req('/source' + String(addSrc.location || '').replace('/source', ''));
+    check('the source tab shows what was saved', /المصدر «مصدر تاني» اتحفظ/.test(srcPage.text));
+
+    const ck = await req('/source/ytcookies/save', form({ cookies: '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tX\t1\n' }));
+    check('saving cookies returns to the source tab', ck.status === 303 && /^\/source/.test(String(ck.location || '')), String(ck.location));
+
+    const sch = await req('/schedules/add', form({ start_at: '2026-12-20 19:00', end_at: '2026-12-20 20:00', source_id: SRC_ID, destination_id: YT_ID, title: 'موعد' }));
+    check('adding a schedule returns to the schedule tab', sch.status === 303 && /^\/schedule/.test(String(sch.location || '')), String(sch.location));
+
+    // 4e) تلميع: مفيش إنجليزي ولا زر بيعمل حاجة وهو مش شغال
+    const standbyHtml = (await req('/standby')).text;
+    check('standby uses the arabic file picker', /id="fb-input"/.test(standbyHtml) && /class="file-hidden"/.test(standbyHtml) && !/type="file"[^>]*name="fallback"(?![^>]*file-hidden)/.test(standbyHtml));
+    check('standby shows the slate area', /الشكل اللي الناس شايفاه/.test(standbyHtml));
+    const standbyImg = await req('/standby/image');
+    check('standby image route answers cleanly when empty', standbyImg.status === 404, String(standbyImg.status));
+    const liveHtml = (await req('/')).text;
+    check('apply-to-current is disabled while idle', /id="vapply" disabled/.test(liveHtml));
+    const setHtml = (await req('/settings')).text;
+    check('saved secret reads as saved', /محفوظ ✓/.test(setHtml) && /••••••••/.test(setHtml));
+    const badSch = await req('/schedules/add', form({ start_at: '2026-12-20 21:00', end_at: '2026-12-20 20:00', source_id: SRC_ID, destination_id: YT_ID, title: 'غلط' }));
+    check('a schedule that ends before it starts is refused', /%D9%88%D9%82%D8%AA|وقت النهاية/.test(decodeURIComponent(String(badSch.location || ''))), decodeURIComponent(String(badSch.location || '')).slice(0, 80));
 
 
     console.log('\n' + (results - failed) + '/' + results + ' checks passed');

@@ -50,6 +50,14 @@ store.setSettings({
 });
 store.setAuth({ refreshToken: 'test-refresh-token', channelTitle: 'قناة الدير' });
 
+store.addSchedule({
+  startAt: '2026-12-20T17:00:00.000Z',
+  endAt: '2026-12-20T19:00:00.000Z',
+  sourceId: store.listSources()[0].id,
+  destinationId: store.listDestinations()[0].id,
+  title: 'قداس الأحد'
+});
+
 store.addUser('مساعد', 'member123', 'member');
 
 const logo = path.join(__dirname, '..', 'public', 'logo-mark.png');

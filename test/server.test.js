@@ -66,6 +66,23 @@ function form(obj) {
 }
 
 const results = [];
+// نتيجة الفحص زي ما الشاشة بتقراها — من غير سيرفر
+{
+  const yt = require('../lib/ytsource');
+  const withAudio = yt.resultForUi({ ok: true, playback: { video: { codec: 'h264', height: 480 }, audio: { codec: 'aac', channels: 'stereo' }, seconds: 3.2 } });
+  const silent = yt.resultForUi({ ok: true, playback: { video: { codec: 'h264', height: 480 }, audio: null, seconds: 3 } });
+  const noPlayback = yt.resultForUi({ ok: true, format: { audio: true } });
+  const failed = yt.resultForUi({ ok: false, code: 'no_audio_stream', error: 'x' });
+  console.log('  ok check: with audio ->', withAudio.hasAudio, withAudio.hasVideo, withAudio.seconds);
+  console.log('  ok check: silent     ->', silent.hasAudio, silent.hasVideo, !!silent.note);
+  console.log('  ok check: no playback->', noPlayback.hasAudio, noPlayback.seconds);
+  console.log('  ok check: failure    ->', failed.ok, failed.code);
+  if (withAudio.hasAudio !== true || Math.round(withAudio.seconds) !== 3) { console.error('FAIL check reports sound'); process.exitCode = 1; }
+  if (silent.hasAudio !== false || !silent.note) { console.error('FAIL check reports silence'); process.exitCode = 1; }
+  if (noPlayback.hasAudio !== true || noPlayback.seconds !== null) { console.error('FAIL check fallback'); process.exitCode = 1; }
+  if (failed.ok !== false || failed.code !== 'no_audio_stream') { console.error('FAIL check failure passthrough'); process.exitCode = 1; }
+}
+
 function ok(name, cond, extra) {
   results.push({ name, ok: !!cond, extra });
   if (!cond) console.error('FAIL ' + name + (extra ? ' — ' + extra : ''));
