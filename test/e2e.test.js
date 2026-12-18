@@ -202,6 +202,13 @@ function shot(name, html) {
     await req('/start', form({ source_id: SRC_ID, destination_id: YT_ID, title: 'تجربة', privacy: 'unlisted', action: 'full' }));
     let c = calls();
     check('full mode calls the google path', c.length === 1, String(c.length));
+    const api = await req('/api/status');
+    const apiJson = JSON.parse(api.text);
+    check('status api carries the log lines', Array.isArray(apiJson.log), typeof apiJson.log);
+    check('status api carries the uptime', typeof apiJson.uptimeSec === 'number', typeof apiJson.uptimeSec);
+    check('the duration line and the stat line share one source', /'مدة البث ' \+ dur\(s\.startedAt\)/.test(startHtml) && !/stt\.uptimeSec/.test(startHtml));
+    const overlayHtml = (await req('/overlay')).text;
+    check('the preview has an honest placeholder', /id="shot-note"/.test(overlayHtml) && /onerror=/.test(overlayHtml));
     check('unlisted reaches google as unlisted', c[0] && c[0].privacy === 'unlisted', c[0] && c[0].privacy);
 
     await req('/start', form({ source_id: SRC_ID, destination_id: YT_ID, title: 'تجربة', privacy: 'private', action: 'full' }));
