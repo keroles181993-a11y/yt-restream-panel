@@ -220,6 +220,21 @@ function shot(name, html) {
     c = calls();
     check('save does not start a broadcast', c.length === 2, String(c.length));
 
+    // 4c-1) شاشة الانتظار: المفتاح بيتحفظ وهو مقفول كمان
+    await req('/settings/fallback', form({}));
+    let sb = (await req('/standby')).text;
+    check('the standby switch saves when it is turned off', !/name="fallback_enabled"[^>]*checked/.test(sb));
+    await req('/settings/fallback', form({ fallback_enabled: '1' }));
+    sb = (await req('/standby')).text;
+    check('the standby switch saves when it is turned back on', /name="fallback_enabled"[^>]*checked/.test(sb));
+
+    // 4c-1b) خانة سر جوجل فاضية مايمسحش السر المحفوظ
+    const settingsBefore = (await req('/settings')).text;
+    check('the google secret reads as saved before the empty submit', /محفوظ حاليًا:/.test(settingsBefore));
+    await req('/settings', form({ channel_name: 'كنيسة سوتيريا', google_client_id: '1234567890-example.apps.googleusercontent.com', google_client_secret: '' }));
+    const settingsAfter = (await req('/settings')).text;
+    check('an empty secret field does not clear the stored secret', /محفوظ حاليًا:/.test(settingsAfter));
+
     // 4c-2) اختيارات اللوجو والشريط بتتحفظ فعلًا وبتبقى بعد إعادة التحميل
     const setLeft = await req('/overlay/set', form({ field: 'logo_position', value: 'left' }));
     let sj2 = null;

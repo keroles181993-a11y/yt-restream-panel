@@ -591,18 +591,20 @@ async function handle(req, res) {
   if (p === '/settings/fallback' && method === 'POST') {
     const { fields, files } = await form(req);
     try {
+      const enabled = String(fields.fallback_enabled || '') === '1';
       if (files.fallback && files.fallback.data) {
         const check = imagecheck.validateImage(files.fallback.data, {});
         if (!check.ok) throw new Error(check.reason);
         const name = 'fallback-' + Date.now() + (check.type === 'image/png' ? '.png' : '.jpg');
         fs.mkdirSync(overlayDir(), { recursive: true });
         fs.writeFileSync(path.join(overlayDir(), name), files.fallback.data);
-        store.setSettings({ fallbackImage: name, fallbackEnabled: true });
-      } else if (fields.fallback_enabled !== undefined) {
-        store.setSettings({ fallbackEnabled: String(fields.fallback_enabled) === '1' });
+        store.setSettings({ fallbackImage: name, fallbackEnabled: enabled });
+      } else {
+        // المتصفح مبيبعتش الخانة خالص لو اتشالت، فبنحفظ الحالة اللي وصلت
+        store.setSettings({ fallbackEnabled: enabled });
       }
-      return redirect(res, notice('/overlay', 'شاشة الانتظار اتظبطت'));
-    } catch (e) { return redirect(res, notice('/overlay', e.message, 'err')); }
+      return redirect(res, notice('/standby', 'شاشة الانتظار اتظبطت'));
+    } catch (e) { return redirect(res, notice('/standby', e.message, 'err')); }
   }
   if (p === '/settings/fallback-clear' && method === 'POST') {
     store.setSettings({ fallbackImage: '' });
@@ -632,8 +634,18 @@ async function handle(req, res) {
     const { fields } = await form(req);
     const raw = String(fields.facebook_token || '').trim();
     if (!raw) return redirect(res, notice('/settings', 'الصق التوكن الأول', 'err'));
+    // مفيش حفظ قبل ما فيسبوك يقبله — السر اللي بياخد أي حاجة أسوأ من مفيش خانة
+    let verdict;
+    try {
+      verdict = await require('./lib/facebook').checkToken(raw);
+    } catch (e) {
+      verdict = { ok: false, message: logsafe.line(e.message, 200) };
+    }
+    if (!verdict.ok) {
+      return redirect(res, notice('/settings', 'التوكن مش مقبول: ' + (verdict.message || 'فيسبوك رفضه'), 'err'));
+    }
     store.setSettings({ facebookToken: raw });
-    return redirect(res, notice('/settings', 'توكن فيسبوك اتحفظ'));
+    return redirect(res, notice('/settings', 'توكن فيسبوك اتحفظ — ' + (verdict.message || 'شغال')));
   }
   if (p === '/settings/facebook/clear' && method === 'POST') {
     store.setSettings({ facebookToken: '' });
