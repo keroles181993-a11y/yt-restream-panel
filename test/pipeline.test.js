@@ -217,4 +217,22 @@ if (failures.length) {
   });
 }
 
+
+// مصدر من غير صوت: لازم نخرج بمسار صوت صامت، وإلا يوتيوب/فيسبوك بيقفلوا البث
+{
+  const silent = pipeline.buildArgs({ source: { kind: 'file', url: '/tmp/x.mp4', silentAudio: true }, plan: null, targets: [{ id: 't', serverUrl: 'rtmp://h/live', key: 'k' }] }).join(' ');
+  const normal = pipeline.buildArgs({ source: { kind: 'file', url: '/tmp/x.mp4' }, plan: null, targets: [{ id: 't', serverUrl: 'rtmp://h/live', key: 'k' }] }).join(' ');
+  check('a source with no audio gets a silent track', () => {
+    assert.ok(silent.includes('anullsrc'), silent.slice(0, 260));
+    assert.ok(/-map \d+:a:0( |$)/.test(silent), silent.slice(-260));
+  });
+  check('a silent recorded source still ends with the file', () => {
+    assert.ok(silent.includes('-shortest'), silent.slice(-200));
+  });
+  check('a normal source is untouched', () => {
+    assert.ok(!normal.includes('anullsrc'), normal.slice(0, 200));
+    assert.ok(!normal.includes('-shortest'), normal.slice(-200));
+  });
+}
+
 console.log('OK ' + passed + ' checks passed');

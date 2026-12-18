@@ -115,6 +115,21 @@ const results = [];
   if (!caps.initialBurst && pacing.includes('initial_burst')) { console.error('FAIL pacing asks for a missing option'); process.exitCode = 1; }
 }
 
+// يوتيوب قفل البث: البانل لازم يعرف ويوقف، ومش يعيد من نفسه
+{
+  const st = require('../lib/stream');
+  const cases = { live: 'live', liveStarting: 'live', testing: 'live', ready: 'waiting', created: 'waiting', complete: 'ended', revoked: 'ended' };
+  const bad = Object.keys(cases).filter((k) => st.ytLifeDecision(k) !== cases[k]);
+  console.log('  ok check: youtube lifecycle ->', bad.length ? 'wrong for ' + bad.join(',') : 'all seven correct');
+  if (bad.length) { console.error('FAIL youtube lifecycle mapping'); process.exitCode = 1; }
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
+  const stops = src.includes("fail('yt_ended'") && src.includes('يوتيوب أنهى البث');
+  const polls = src.includes('setTimeout(tick, 60000)');
+  console.log('  ok check: ended path ->', stops ? 'stops with a message' : 'MISSING', '| poll cadence ->', polls ? '60s' : 'MISSING');
+  if (!stops) { console.error('FAIL a finished broadcast does not stop the run'); process.exitCode = 1; }
+  if (!polls) { console.error('FAIL the broadcast is not polled on a cadence'); process.exitCode = 1; }
+}
+
 // فحص الكوكيز: بيصنّف رد يوتيوب نفسه، مش تاريخ الملف
 {
   const y = require('../lib/ytsource');
