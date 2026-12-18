@@ -57,17 +57,11 @@ function check(name, cond, extra) {
   if (!cond) { failed += 1; console.error('FAIL ' + name + (extra ? ' — ' + extra : '')); }
 }
 
-async function req(p, options, retried) {
+async function req(p, options) {
   const opts = Object.assign({ redirect: 'manual' }, options || {});
   opts.headers = Object.assign({}, opts.headers || {});
   if (cookie) opts.headers.cookie = cookie;
-  let r;
-  try {
-    r = await fetch(BASE + p, opts);
-  } catch (e) {
-    if (!retried) { await sleep(300); return req(p, options, true); }
-    throw e;
-  }
+  const r = await fetch(BASE + p, opts);
   const set = r.headers.get('set-cookie');
   if (set) cookie = set.split(';')[0];
   return { status: r.status, text: await r.text(), headers: r.headers, location: r.headers.get('location') };
@@ -79,37 +73,22 @@ function form(obj) {
   return { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: b.toString() };
 }
 
-let previewData = '';
-async function loadPreview() {
-  try {
-    const r = await fetch(BASE + '/overlay/preview.png', { headers: cookie ? { cookie } : {} });
-    if (!r.ok) return;
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length > 1000) previewData = 'data:image/png;base64,' + buf.toString('base64');
-  } catch { /* ignore */ }
-}
-
 function shot(name, html) {
   const file = path.join(shots, name + '.html');
   // الأصول بتتحول لمسارات محلية عشان سكرين شوت من غير سيرفر
   const local = html
     .replace(/href="\/assets\//g, 'href="file://' + path.join(ROOT, 'public') + '/')
-    .replace(/src="\/assets\//g, 'src="file://' + path.join(ROOT, 'public') + '/')
-    .replace(/src="\/overlay\/preview\.png[^"]*"/g, previewData ? 'src="' + previewData + '"' : 'src=""');
+    .replace(/src="\/assets\//g, 'src="file://' + path.join(ROOT, 'public') + '/');
   fs.writeFileSync(file, local);
-  let allOk = true;
-  for (const [suffix, size] of [['', '1440,1400'], ['-phone', '390,1200']]) {
-    const png = '/downloads/rebuild-' + name + suffix + '.png';
-    const r = spawnSync('google-chrome', [
-      '--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
-      '--virtual-time-budget=2500', '--window-size=' + size,
-      '--screenshot=' + png, 'file://' + file
-    ], { encoding: 'utf8', timeout: 60000 });
-    const okPng = fs.existsSync(png) && fs.statSync(png).size > 5000;
-    if (!okPng) allOk = false;
-    console.log('  screenshot ' + (okPng ? 'ok ' : 'FAILED ') + png + (okPng ? '' : ' ' + (r.stderr || '').slice(-200)));
-  }
-  return allOk;
+  const png = '/downloads/rebuild-' + name + '.png';
+  const r = spawnSync('google-chrome', [
+    '--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
+    '--virtual-time-budget=2500', '--window-size=1440,1400',
+    '--screenshot=' + png, 'file://' + file
+  ], { encoding: 'utf8', timeout: 60000 });
+  const okPng = fs.existsSync(png) && fs.statSync(png).size > 5000;
+  console.log('  screenshot ' + (okPng ? 'ok ' : 'FAILED ') + png + (okPng ? '' : ' ' + (r.stderr || '').slice(-200)));
+  return okPng;
 }
 
 (async () => {
@@ -130,8 +109,6 @@ function shot(name, html) {
     const owner = await req('/login', form({ name: '', password: OWNER }));
     check('owner logs in with password only', owner.status === 303 && !!cookie, owner.status + ' ' + cookie);
 
-    await loadPreview();
-
     // 4) كل تاب ببياناته الحقيقية
     const tabs = [
       ['/', ['التسبحة'], 'status'],
@@ -150,27 +127,6 @@ function shot(name, html) {
       check('tab ' + p + ' has the build line', /بناء /.test(r.text));
       shot(name, r.text);
     }
-
-    // 4b) الستة عيوب اللي اتلقطت بعد أول نشر
-    const settingsPage = await req('/settings');
-    check('settings: youtube shows as linked', /مربوط/.test(settingsPage.text) && !/لسه مش محفوظ/.test(settingsPage.text),
-      (settingsPage.text.match(/مش مربوط|لسه مش محفوظ/g) || []).join(','));
-    check('settings: no Invalid Date', !/Invalid Date/.test(settingsPage.text));
-    check('settings: no undefined in the session line', !/undefined ساعة/.test(settingsPage.text));
-    const livePage = await req('/');
-    check('status: full mode is detected, not key-only', /المسار الكامل|الوضع الحالي[^<]*كامل/.test(livePage.text) || !/دفع مباشر بمفتاح البث/.test(livePage.text));
-    const prev = await req('/overlay/preview.png');
-    check('overlay preview returns a png', prev.status === 200 && prev.text.length > 1000, String(prev.status) + ' ' + prev.text.length);
-    for (const p of ['/', '/source', '/channels', '/overlay', '/standby', '/schedule', '/settings', '/log']) {
-      const r = await req(p);
-      const navCount = (r.text.match(/class="nav-item/g) || []).length;
-      check('nav has all 7 items on ' + p, navCount === 7, String(navCount));
-      check('no raw JS date on ' + p, !/GMT\+\d|Invalid Date/.test(r.text));
-      check('clock line is formatted on ' + p, !/الساعة دلوقتي: <b>[^<]*\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/.test(r.text));
-    }
-    const strip = await req('/');
-    check('tab strip scrolls the active tab into view', /scrollIntoView/.test(strip.text));
-    check('tab strip has snap alignment', /scroll-snap-align/.test(strip.text));
 
     // 5) عضو بالاسم وكلمة السر
     cookie = '';

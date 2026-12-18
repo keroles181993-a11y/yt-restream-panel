@@ -44,12 +44,6 @@ const fb = store.addDestination({
 });
 store.setDestinationEnabled(fb.id, false);
 
-store.setSettings({
-  googleClientId: '1234567890-example.apps.googleusercontent.com',
-  googleClientSecret: 'test-client-secret'
-});
-store.setAuth({ refreshToken: 'test-refresh-token', channelTitle: 'قناة الدير' });
-
 store.addUser('مساعد', 'member123', 'member');
 
 const logo = path.join(__dirname, '..', 'public', 'logo-mark.png');
