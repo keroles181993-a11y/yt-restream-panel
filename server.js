@@ -345,9 +345,6 @@ async function handle(req, res) {
     return sendJson(res, 200, {
       status: s.status, legs: s.legs, progress: s.progress, error: s.error, errorCode: s.errorCode,
       watchUrl: s.watchUrl, startedAt: s.startedAt, attempt: s.attempt, nextRetryInSec: s.nextRetryInSec,
-      // نفس مصدر الحقيقة للمدة اللي الكارت بيستخدمه، واللوج اللي التاب بيعرضه
-      uptimeSec: s.startedAt ? Math.max(0, Math.round((Date.now() - new Date(s.startedAt).getTime()) / 1000)) : 0,
-      log: Array.isArray(s.log) ? s.log.slice(-60) : [],
       build: buildinfo.info()
     });
   }
