@@ -257,6 +257,26 @@ async function handle(req, res) {
     });
     return sendHtml(res, 200, html.settingsPage(data));
   }
+  if (p === '/source' && method === 'GET') {
+    return sendHtml(res, 200, html.sourcePage(pageData(req, session, {
+      notice: q.get('notice'), noticeKind: q.get('kind')
+    })));
+  }
+  if (p === '/standby' && method === 'GET') {
+    return sendHtml(res, 200, html.standbyPage(pageData(req, session, {
+      notice: q.get('notice'), noticeKind: q.get('kind')
+    })));
+  }
+  if (p === '/schedule' && method === 'GET') {
+    return sendHtml(res, 200, html.schedulePage(pageData(req, session, {
+      notice: q.get('notice'), noticeKind: q.get('kind')
+    })));
+  }
+  if (p === '/log' && method === 'GET') {
+    return sendHtml(res, 200, html.logPage(pageData(req, session, {
+      notice: q.get('notice'), noticeKind: q.get('kind')
+    })));
+  }
   if (p === '/stats' && method === 'GET') {
     const data = pageData(req, session, {
       notice: q.get('notice'), noticeKind: q.get('kind'),

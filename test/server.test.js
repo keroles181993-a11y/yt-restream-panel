@@ -94,7 +94,7 @@ function ok(name, cond, extra) {
     ok('home shows the build line', home.text.includes('deadbee'));
     ok('home shows a start button', /start|ابدأ|بدء/.test(home.text));
 
-    for (const p of ['/overlay', '/settings', '/channels', '/stats']) {
+    for (const p of ['/overlay', '/settings', '/channels', '/stats', '/source', '/standby', '/schedule', '/log']) {
       const r = await req(p);
       ok('tab ' + p + ' renders', r.status === 200, String(r.status) + ' ' + (r.text || '').slice(0, 120));
     }
