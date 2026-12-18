@@ -6,7 +6,7 @@ FROM node:22-slim
 ARG FFMPEG_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-17-12-44/ffmpeg-n8.1.4-42-g989534991c-linux64-gpl-8.1.tar.xz
 ARG FFMPEG_SHA256=4842a9286275fd94dd60f54283968bbd335fecf2bff7ce2d87dcd5dde4d8ce7d
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl xz-utils tzdata python3 python3-venv \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils tzdata python3 python3-venv git build-essential \
  && curl -fsSL -o /tmp/ffmpeg.tar.xz "${FFMPEG_URL}" \
  && echo "${FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
  && mkdir -p /opt/ffmpeg \
@@ -18,6 +18,19 @@ RUN apt-get update \
 RUN python3 -m venv /opt/yt-dlp \
  && /opt/yt-dlp/bin/pip install --no-cache-dir --disable-pip-version-check yt-dlp==2026.12.12 \
  && /opt/yt-dlp/bin/yt-dlp --version
+
+# مزوّد PO token: يوتيوب بيطلب توكن من السيرفرات، وده بيولّده محليًا من غير خدمة برّه.
+# وضع السكربت مش وضع السيرفر: بيتنادى وقت الحاجة بس، فمفيش عملية زيادة شغالة على طول.
+ARG BGUTIL_VERSION=2.0.2
+RUN git clone --depth 1 --single-branch --branch ${BGUTIL_VERSION} https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil-pot \
+ && cd /opt/bgutil-pot/server \
+ && npm ci --no-audit --no-fund \
+ && npx tsc \
+ && npm prune --omit=dev \
+ && /opt/yt-dlp/bin/pip install --no-cache-dir --disable-pip-version-check bgutil-ytdlp-pot-provider==${BGUTIL_VERSION} \
+ && test -f /opt/bgutil-pot/server/build/generate_once.js \
+ && node -e "console.log('bgutil script ready')"
+ENV BGUTIL_POT_HOME=/opt/bgutil-pot/server
 
 ENV PATH="/opt/yt-dlp/bin:/opt/ffmpeg/bin:${PATH}" \
     FFMPEG_PATH=/opt/ffmpeg/bin/ffmpeg \
