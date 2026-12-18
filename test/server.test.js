@@ -122,9 +122,20 @@ const results = [];
   const bad = Object.keys(cases).filter((k) => st.ytLifeDecision(k) !== cases[k]);
   console.log('  ok check: youtube lifecycle ->', bad.length ? 'wrong for ' + bad.join(',') : 'all seven correct');
   if (bad.length) { console.error('FAIL youtube lifecycle mapping'); process.exitCode = 1; }
+  const stepLive = st.ytWatchStep('live', 3);
+  const stepWait = st.ytWatchStep('ready', 0);
+  const stepStop = st.ytWatchStep('ready', 1);
+  const stepEnded = st.ytWatchStep('complete', 0);
+  console.log('  ok check: watch step ->', [stepLive.action, stepWait.action, stepStop.action, stepEnded.action].join(', '));
+  if (stepLive.action !== 'continue') { console.error('FAIL a live broadcast should continue'); process.exitCode = 1; }
+  if (stepWait.action !== 'wait' || stepStop.action !== 'stop-waiting') { console.error('FAIL waiting should stop after two checks'); process.exitCode = 1; }
+  if (stepEnded.action !== 'stop-ended') { console.error('FAIL a finished broadcast should stop the run'); process.exitCode = 1; }
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
   const stops = src.includes("fail('yt_ended'") && src.includes('يوتيوب أنهى البث');
-  const polls = src.includes('setTimeout(tick, 60000)');
+  const defs = (src.match(/^function startYtWatch\(\) \{/gm) || []).length;
+  const polls = src.includes('setTimeout(tick, POLL_MS)') && defs === 1;
+  console.log('  ok check: one watcher definition ->', defs);
+  if (defs !== 1) { console.error('FAIL there is more than one startYtWatch — the later one silently wins'); process.exitCode = 1; }
   console.log('  ok check: ended path ->', stops ? 'stops with a message' : 'MISSING', '| poll cadence ->', polls ? '60s' : 'MISSING');
   if (!stops) { console.error('FAIL a finished broadcast does not stop the run'); process.exitCode = 1; }
   if (!polls) { console.error('FAIL the broadcast is not polled on a cadence'); process.exitCode = 1; }
