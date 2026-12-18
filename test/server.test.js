@@ -66,6 +66,28 @@ function form(obj) {
 }
 
 const results = [];
+// منفذ الاختبار بتاع جوجل: التحويل لـ live بيتسجل، وحالة البث بتتقرا
+{
+  const g = require('../lib/google');
+  const fsx = require('node:fs');
+  const f = path.join(os.tmpdir(), 'yt-fake-' + Date.now() + '.jsonl');
+  process.env.GOOGLE_FAKE = f;
+  process.env.GOOGLE_FAKE_STATE = 'ready';
+  (async () => {
+    const live = await g.createLive({ title: 'ت', privacy: 'unlisted' });
+    await g.transition(live.broadcastId, 'live');
+    const st = await g.broadcastState(live.broadcastId);
+    const rec = fsx.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    console.log('  ok check: fake calls ->', rec.map((r) => r.action || ('create:' + r.privacy)).join(', '), '| state', st.lifeCycleStatus);
+    if (rec[0].privacy !== 'unlisted') { console.error('FAIL createLive fake privacy'); process.exitCode = 1; }
+    if (rec[1].action !== 'transition' || rec[1].status !== 'live') { console.error('FAIL transition fake'); process.exitCode = 1; }
+    if (st.lifeCycleStatus !== 'ready') { console.error('FAIL broadcastState fake'); process.exitCode = 1; }
+    delete process.env.GOOGLE_FAKE;
+    delete process.env.GOOGLE_FAKE_STATE;
+    fsx.rmSync(f, { force: true });
+  })();
+}
+
 // نتيجة الفحص زي ما الشاشة بتقراها — من غير سيرفر
 {
   const yt = require('../lib/ytsource');

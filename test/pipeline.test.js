@@ -166,4 +166,23 @@ if (failures.length) {
   for (const f of failures) console.error(' - ' + f);
   process.exit(1);
 }
+
+// الوجهة في الوضع الكامل: العنوان بيتكوّن من serverUrl + key لحظة البناء
+{
+  const stale = { id: 'd1', name: 'يوتيوب', platform: 'youtube', serverUrl: 'rtmp://new.example/live2', key: 'NEW-KEY', target: 'rtmp://old.example/live2/OLD-KEY' };
+  const joined = pipeline.buildArgs({ source: { kind: 'url', url: 'https://example/x.m3u8' }, plan: null, targets: [stale] }).join(' ');
+  check('the output uses serverUrl + key, not the stale target', () => {
+    assert.ok(joined.includes('rtmp://new.example/live2/NEW-KEY'), joined.slice(-140));
+  });
+  check('the stale target never reaches ffmpeg', () => {
+    assert.ok(!joined.includes('OLD-KEY'), joined.slice(-140));
+  });
+  const teeArgs = pipeline.buildArgs({ source: { kind: 'url', url: 'https://example/x.m3u8' }, plan: null, targets: [stale, { id: 'd2', name: 'فيسبوك', platform: 'facebook', serverUrl: 'rtmps://fb.example/live', key: 'FB-KEY', target: 'rtmps://fb.example/live/STALE' }] }).join(' ');
+  check('the tee path composes both urls the same way', () => {
+    assert.ok(teeArgs.includes('rtmp://new.example/live2/NEW-KEY'), teeArgs.slice(-200));
+    assert.ok(teeArgs.includes('rtmps://fb.example/live/FB-KEY'), teeArgs.slice(-200));
+    assert.ok(!teeArgs.includes('STALE'), teeArgs.slice(-200));
+  });
+}
+
 console.log('OK ' + passed + ' checks passed');
