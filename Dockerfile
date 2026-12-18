@@ -22,12 +22,6 @@ COPY server.js ./
 COPY lib ./lib
 COPY public ./public
 
-# هوية البناء: أي كوميت اللي في الصورة. Railway بيحط RAILWAY_GIT_COMMIT_SHA
-# كمان، وlib/buildinfo.js بيقرا الاتنين.
-ARG GIT_SHA=""
-ENV BUILD_SHA=${GIT_SHA}
-RUN node -e "require('fs').writeFileSync('build.json', JSON.stringify({sha: process.env.BUILD_SHA || '', builtAt: new Date().toISOString()}))"
-
 RUN mkdir -p /data
 EXPOSE 8080
 
