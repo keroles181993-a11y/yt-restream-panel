@@ -209,6 +209,14 @@ if (failures.length) {
   });
   const rtmp = pipeline.inputArgs('rtmp://a.example/live/key').join(' ');
   check('a non-hls input does not get hls options', () => { assert.ok(!rtmp.includes('live_start_index'), rtmp); });
+  // مصدر شبكة بيوصل على دفعات: لازم طابور قراءة أكبر وفحص أطول، عشان مفيش وقفة كل شوية
+  check('a live network source buffers its input', () => {
+    for (const flag of ['-thread_queue_size 8192', '-probesize 10M', '-analyzeduration 10M', '-max_delay 2000000']) {
+      assert.ok(hls.includes(flag), flag + ' missing from: ' + hls);
+    }
+  });
+  check('the buffering caps added latency at two seconds', () => { assert.ok(hls.includes('-max_delay 2000000'), hls); });
+  check('a recorded file gets no live buffering', () => { assert.ok(!file.includes('probesize') && !file.includes('max_delay'), file); });
   check('isHlsUrl knows a manifest when it sees one', () => {
     assert.ok(pipeline.isHlsUrl('https://x/y.m3u8?a=1'));
     assert.ok(pipeline.isHlsUrl('https://manifest.googlevideo.com/api/manifest/hls_playlist/x'));
