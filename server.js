@@ -455,6 +455,14 @@ async function handle(req, res) {
   if (p === '/source/ytcookies' && method === 'GET') {
     return sendJson(res, 200, ytsource.cookieStatus());
   }
+  if (p === '/source/ytcookies/check' && method === 'POST') {
+    try {
+      const r = await ytsource.checkCookies({ force: String((await form(req)).fields.force || '') === '1' });
+      return sendJson(res, 200, Object.assign({ atLabel: new Date(r.at || Date.now()).toLocaleString('ar-EG', { hour12: false, timeZone: 'Africa/Cairo' }) }, r));
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, code: 'error', message: logsafe.line(e.message, 160) });
+    }
+  }
   if (p === '/source/ytcookies/save' && method === 'POST') {
     const { fields } = await form(req, 2 * 1024 * 1024);
     try {

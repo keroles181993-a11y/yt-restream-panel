@@ -115,6 +115,20 @@ const results = [];
   if (!caps.initialBurst && pacing.includes('initial_burst')) { console.error('FAIL pacing asks for a missing option'); process.exitCode = 1; }
 }
 
+// فحص الكوكيز: بيصنّف رد يوتيوب نفسه، مش تاريخ الملف
+{
+  const y = require('../lib/ytsource');
+  const good = y.classifyCookieCheck({ ok: true });
+  const bot = y.classifyCookieCheck({ ok: false, stderr: 'ERROR: Sign in to confirm you are not a bot' });
+  const dead = y.classifyCookieCheck({ ok: false, stderr: 'ERROR: cookies expired' });
+  const odd = y.classifyCookieCheck({ ok: false, stderr: 'ERROR: something else entirely' });
+  console.log('  ok check: cookie verdicts ->', [good.code, bot.code, dead.code, odd.code].join(', '));
+  if (!good.ok || good.code !== 'ok') { console.error('FAIL a good cookie should read as ok'); process.exitCode = 1; }
+  if (bot.ok || bot.code !== 'expired' || !bot.message.includes('جدد')) { console.error('FAIL the bot gate should read as expired with what to do'); process.exitCode = 1; }
+  if (dead.ok || dead.code !== 'expired') { console.error('FAIL expired cookies should read as expired'); process.exitCode = 1; }
+  if (odd.ok || odd.code !== 'unknown') { console.error('FAIL an unknown answer should not claim the cookies are fine'); process.exitCode = 1; }
+}
+
 // الخرج اللي بيقف يكتب: القرار والاستعادة
 {
   const st = require('../lib/stream');
