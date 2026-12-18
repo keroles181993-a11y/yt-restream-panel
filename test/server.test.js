@@ -88,6 +88,23 @@ const results = [];
   })();
 }
 
+// نسخة ffmpeg واحدة: لازم launch تقتل اللي قبلها قبل ما تشغّل
+{
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
+  const launch = src.slice(src.indexOf('function launch()'), src.indexOf('function launch()') + 400);
+  console.log('  ok check: launch guard ->', launch.includes('proc.kill') ? 'kills the old one' : 'MISSING');
+  if (!launch.includes('proc.kill')) { console.error('FAIL launch does not kill the previous ffmpeg'); process.exitCode = 1; }
+}
+
+// سطور يوتيوب في اللوج: لازم تفضل موجودة
+{
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
+  const want = ['يوتيوب: البث اتعمل، حالته دلوقتي', 'يوتيوب: حوّلت البث لـ live', 'يوتيوب لسه مستني'];
+  const missing = want.filter((w) => src.indexOf(w) === -1);
+  console.log('  ok check: youtube log lines ->', missing.length ? 'missing ' + missing.join(' | ') : 'all present');
+  if (missing.length) { console.error('FAIL youtube log lines'); process.exitCode = 1; }
+}
+
 // نتيجة الفحص زي ما الشاشة بتقراها — من غير سيرفر
 {
   const yt = require('../lib/ytsource');
