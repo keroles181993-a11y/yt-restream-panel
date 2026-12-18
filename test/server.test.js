@@ -1,0 +1,143 @@
+'use strict';
+
+// اختبار تشغيل اللوحة: بيقوم السيرفر على منفذ فاضي، بيدخل، وبيلف على التبويبات.
+// التشغيل: node test/server.test.js
+
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const PORT = 8100 + Math.floor(Math.random() * 400);
+const BASE = 'http://127.0.0.1:' + PORT;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-data-'));
+
+const env = Object.assign({}, process.env, {
+  DATA_DIR: dataDir,
+  PORT: String(PORT),
+  SESSION_SECRET: 'test-secret',
+  RAILWAY_GIT_COMMIT_SHA: 'deadbeefcafe1234567890',
+  YT_DLP_BIN: '/bin/false'
+});
+
+const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+  env, stdio: ['ignore', 'pipe', 'pipe']
+});
+let out = '';
+child.stdout.on('data', (d) => { out += d.toString(); });
+child.stderr.on('data', (d) => { out += d.toString(); });
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function waitUp() {
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const r = await fetch(BASE + '/healthz');
+      if (r.ok) return;
+    } catch { /* not yet */ }
+    await sleep(100);
+  }
+  throw new Error('server did not come up:\n' + out);
+}
+
+let cookie = '';
+
+async function req(pathname, options) {
+  const opts = Object.assign({ redirect: 'manual' }, options || {});
+  opts.headers = Object.assign({}, opts.headers || {});
+  if (cookie) opts.headers.cookie = cookie;
+  const r = await fetch(BASE + pathname, opts);
+  const set = r.headers.get('set-cookie');
+  if (set) cookie = set.split(';')[0];
+  const text = await r.text();
+  return { status: r.status, text, headers: r.headers, location: r.headers.get('location') };
+}
+
+function form(obj) {
+  const body = new URLSearchParams();
+  for (const [k, v] of Object.entries(obj)) body.set(k, String(v));
+  return {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: body.toString()
+  };
+}
+
+const results = [];
+function ok(name, cond, extra) {
+  results.push({ name, ok: !!cond, extra });
+  if (!cond) console.error('FAIL ' + name + (extra ? ' — ' + extra : ''));
+}
+
+(async () => {
+  try {
+    await waitUp();
+
+    const health = await req('/healthz');
+    ok('healthz 200', health.status === 200);
+    const healthJson = JSON.parse(health.text);
+    ok('healthz carries the build sha', healthJson.commit === 'deadbee', JSON.stringify(healthJson));
+
+    const version = await req('/version');
+    const vj = JSON.parse(version.text);
+    ok('version reports railway sha', vj.source === 'railway' && vj.short === 'deadbee', version.text);
+
+    const login = await req('/login');
+    ok('login page renders', login.status === 200 && login.text.includes('دخول'), String(login.status));
+
+    const setup = await req('/login', form({ name: 'kero', password: 'secret123' }));
+    ok('first user setup redirects', setup.status === 303 && !!cookie, setup.status + ' cookie=' + cookie);
+
+    const home = await req('/');
+    ok('home renders', home.status === 200, String(home.status));
+    ok('home shows the build line', home.text.includes('deadbee'));
+    ok('home shows a start button', /start|ابدأ|بدء/.test(home.text));
+
+    for (const p of ['/overlay', '/settings', '/channels', '/stats', '/source', '/standby', '/schedule', '/log']) {
+      const r = await req(p);
+      ok('tab ' + p + ' renders', r.status === 200, String(r.status) + ' ' + (r.text || '').slice(0, 120));
+    }
+
+    const status = await req('/api/status');
+    ok('api status 200', status.status === 200);
+    const sj = JSON.parse(status.text);
+    ok('api status has build + watchUrl keys', 'watchUrl' in sj && sj.build && sj.build.short === 'deadbee');
+
+    const addSource = await req('/sources/add', form({ name: 'كنيسة', url: 'https://example.com/live.m3u8' }));
+    ok('add source redirects', addSource.status === 303, String(addSource.status));
+    const home2 = await req('/');
+    ok('source appears on home', home2.text.includes('كنيسة'));
+
+    const addDest = await req('/destinations/add', form({
+      name: 'يوتيوب', platform: 'youtube', server_url: 'rtmps://a.rtmp.youtube.com:443/live2', key: 'abcd-1234-efgh-5678'
+    }));
+    ok('add destination redirects', addDest.status === 303, String(addDest.status));
+
+    const backup = await req('/settings/backup.json');
+    const bj = JSON.parse(backup.text);
+    const dump = JSON.stringify(bj);
+    ok('backup excludes stream keys', !dump.includes('abcd-1234-efgh-5678'), dump.slice(0, 200));
+    ok('backup marks keys masked', bj.destinations && bj.destinations[0] && /••••/.test(bj.destinations[0].key || ''));
+    ok('backup excludes google secret', !('googleClientSecret' in (bj.settings || {})));
+
+    const startNoSource = await req('/start', form({ source_id: '', destination_id: '' }));
+    ok('start without a source redirects with an error notice', startNoSource.status === 303 && /notice=/.test(startNoSource.location || ''), startNoSource.location);
+
+    const bad = await req('/nope');
+    ok('unknown route 404', bad.status === 404);
+
+    const failed = results.filter((r) => !r.ok);
+    console.log('\n' + (results.length - failed.length) + '/' + results.length + ' checks passed');
+    if (failed.length) {
+      console.error('server output:\n' + out.split('\n').slice(-25).join('\n'));
+      process.exitCode = 1;
+    }
+  } catch (e) {
+    console.error('ERROR ' + e.message);
+    console.error(out.split('\n').slice(-30).join('\n'));
+    process.exitCode = 1;
+  } finally {
+    try { child.kill('SIGKILL'); } catch { /* ignore */ }
+  }
+})();

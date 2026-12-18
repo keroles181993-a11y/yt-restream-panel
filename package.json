@@ -1,11 +1,12 @@
 {
   "name": "yt-restream-panel",
-  "version": "8.0.0",
+  "version": "9.0.0",
   "private": true,
   "description": "لوحة بث مباشر: تسحب من رابط مصدر وترسل ليوتيوب وفيسبوك",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node test/pipeline.test.js && node test/encode.test.js && node test/server.test.js"
   },
   "engines": {
     "node": ">=20"
