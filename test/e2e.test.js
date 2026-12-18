@@ -165,7 +165,8 @@ function shot(name, html) {
     for (const p of ['/', '/source', '/channels', '/overlay', '/standby', '/schedule', '/settings', '/log']) {
       const r = await req(p);
       const navCount = (r.text.match(/class="nav-item/g) || []).length;
-      check('nav has all 7 items on ' + p, navCount === 7, String(navCount));
+      // سبع أقسام + عنصر الدعم في آخر القائمة
+      check('nav has all 8 items on ' + p, navCount === 8, String(navCount));
       check('no raw JS date on ' + p, !/GMT\+\d|Invalid Date/.test(r.text));
       check('no english placeholder words on ' + p, !/unknown|undefined|NaN|Choose File|No file chosen/.test(r.text));
       check('clock line is formatted on ' + p, !/الساعة دلوقتي: <b>[^<]*\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/.test(r.text));
