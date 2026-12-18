@@ -141,6 +141,25 @@ const results = [];
   if (!polls) { console.error('FAIL the broadcast is not polled on a cadence'); process.exitCode = 1; }
 }
 
+// فيسبوك لوحده: بنفصل عنوان البث، وبنعمل ونقفل البث بالتوكن
+{
+  const fb = require('../lib/facebook');
+  const parts = fb.splitStreamUrl('rtmps://live-api-s.facebook.com:443/rtmp/FB-123-abc');
+  console.log('  ok check: fb stream split ->', JSON.stringify(parts));
+  if (!parts || parts.serverUrl !== 'rtmps://live-api-s.facebook.com:443/rtmp' || parts.key !== 'FB-123-abc') {
+    console.error('FAIL facebook stream url split'); process.exitCode = 1;
+  }
+  process.env.FB_FAKE = '1';
+  (async () => {
+    const live = await fb.createLiveVideo('token', { title: 'ت' });
+    const ended = await fb.endLiveVideo('token', live.id);
+    console.log('  ok check: fb fake live ->', live.id, '| end ok ->', ended.ok);
+    if (!live.id || !live.secureStreamUrl) { console.error('FAIL facebook fake live video'); process.exitCode = 1; }
+    if (!ended.ok) { console.error('FAIL facebook fake end'); process.exitCode = 1; }
+    delete process.env.FB_FAKE;
+  })();
+}
+
 // فحص الكوكيز: بيصنّف رد يوتيوب نفسه، مش تاريخ الملف
 {
   const y = require('../lib/ytsource');
