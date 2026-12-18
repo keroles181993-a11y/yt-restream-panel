@@ -112,6 +112,18 @@ const results = [];
   if (!caps.initialBurst && pacing.includes('initial_burst')) { console.error('FAIL pacing asks for a missing option'); process.exitCode = 1; }
 }
 
+// إعادة التشغيل: مفيش بث تلقائي، والمراقب بيوقف بدل ما يجري في الفراغ
+{
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
+  const noAuto = src.includes("String(process.env.RESUME_ON_BOOT || '') !== '1'");
+  const hardStop = src.includes('fail(\'yt_not_receiving\'');
+  const realTarget = src.includes("const yt = targets.find((t) => t.platform === 'youtube');") && src.includes('throw new Error') && !src.includes("targets.find((t) => t.platform === 'youtube') || targets[0]");
+  console.log('  ok check: resume off by default ->', noAuto, '| watchdog stops ->', hardStop, '| no silent target fallback ->', realTarget);
+  if (!noAuto) { console.error('FAIL resume still starts a broadcast on boot'); process.exitCode = 1; }
+  if (!hardStop) { console.error('FAIL the youtube watchdog does not stop the run'); process.exitCode = 1; }
+  if (!realTarget) { console.error('FAIL full mode can still fall back to another target'); process.exitCode = 1; }
+}
+
 // نسخة ffmpeg واحدة: لازم launch تقتل اللي قبلها قبل ما تشغّل
 {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
