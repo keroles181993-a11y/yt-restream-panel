@@ -406,7 +406,8 @@ async function handle(req, res) {
       const v = await sourceurl.validateSourceUrl(String(fields.url || ''));
       if (!v.ok) throw new Error(v.reason || 'الرابط مش مقبول');
       const name = String(fields.name || '').trim() || 'مصدر';
-      store.addSource(name, v.url);
+      const kind = String(fields.kind || '') === 'file' ? 'file' : (String(fields.kind || '') === 'live' ? 'live' : require('./lib/sourceurl').kindOfUrl(v.url));
+      store.addSource(name, v.url, kind);
       return redirect(res, notice('/source', 'المصدر «' + name + '» اتحفظ'));
     } catch (e) { return redirect(res, notice('/source', e.message, 'err')); }
   }
@@ -415,7 +416,7 @@ async function handle(req, res) {
     try {
       const v = await sourceurl.validateSourceUrl(String(fields.url || ''));
       if (!v.ok) throw new Error(v.reason || 'الرابط مش مقبول');
-      store.updateSource(String(fields.id || ''), String(fields.name || '').trim(), v.url);
+      store.updateSource(String(fields.id || ''), String(fields.name || '').trim(), v.url, String(fields.kind || '') || undefined);
       return redirect(res, notice('/source', 'المصدر اتحدّث'));
     } catch (e) { return redirect(res, notice('/source', e.message, 'err')); }
   }
