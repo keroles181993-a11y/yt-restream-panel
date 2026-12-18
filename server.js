@@ -558,7 +558,20 @@ async function handle(req, res) {
     return redirect(res, notice('/overlay', 'الخبر اتشال'));
   }
   if (p === '/overlay/set' && method === 'POST') {
-    return redirect(res, '/overlay');
+    // الاختيارات (اللوجو، حجمه، الشريط، اتجاهه) بتيجي هنا لحظة التغيير
+    const { fields } = await form(req);
+    const field = String(fields.field || '');
+    const value = String(fields.value || '');
+    const spec = {
+      logo_position: { key: 'logoPosition', values: ['left', 'right', 'off'] },
+      logo_size: { key: 'logoSize', values: ['small', 'medium', 'large'] },
+      ticker_mode: { key: 'tickerMode', values: ['off', 'scroll', 'fixed'] },
+      ticker_direction: { key: 'tickerDirection', values: ['ltr', 'rtl'] }
+    }[field];
+    if (!spec) return sendJson(res, 200, { ok: false, error: 'خيار مش معروف: ' + logsafe.line(field, 40) });
+    if (!spec.values.includes(value)) return sendJson(res, 200, { ok: false, error: 'قيمة مش مقبولة' });
+    store.setSettings({ [spec.key]: value });
+    return sendJson(res, 200, { ok: true, field, value });
   }
 
   // --- الإعدادات

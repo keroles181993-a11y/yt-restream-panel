@@ -220,6 +220,20 @@ function shot(name, html) {
     c = calls();
     check('save does not start a broadcast', c.length === 2, String(c.length));
 
+    // 4c-2) اختيارات اللوجو والشريط بتتحفظ فعلًا وبتبقى بعد إعادة التحميل
+    const setLeft = await req('/overlay/set', form({ field: 'logo_position', value: 'left' }));
+    let sj2 = null;
+    try { sj2 = JSON.parse(setLeft.text); } catch { sj2 = null; }
+    check('changing the logo position is accepted', sj2 && sj2.ok === true && sj2.value === 'left', setLeft.text.slice(0, 80));
+    await req('/overlay/set', form({ field: 'ticker_mode', value: 'fixed' }));
+    const ov = (await req('/overlay')).text;
+    check('the new logo position survives a reload', /name="logo_position"[^>]*value="left"[^>]*checked/.test(ov));
+    check('the new ticker mode survives a reload', /name="ticker_mode"[^>]*value="fixed"[^>]*checked/.test(ov));
+    const badSet = await req('/overlay/set', form({ field: 'nonsense', value: 'x' }));
+    let bj = null;
+    try { bj = JSON.parse(badSet.text); } catch { bj = null; }
+    check('an unknown overlay field is refused', bj && bj.ok === false, badSet.text.slice(0, 60));
+
     // 4d) كل حفظ بيرجع لنفس التاب برسالة واضحة
     const addSrc = await req('/sources/add', form({ name: 'مصدر تاني', url: 'https://www.youtube.com/live/S7tvBkQx2H8' }));
     check('adding a source returns to the source tab', addSrc.status === 303 && /^\/source/.test(String(addSrc.location || '')), String(addSrc.location));
