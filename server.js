@@ -146,8 +146,12 @@ function pageData(req, session, extra) {
   const auth = store.getAuth();
   const mode = scheduler.modeFor(settings, auth, destinations);
   // السر مبيتبعتش للقالب أبدًا؛ القالب بيسأل «متسجل ولا لأ» بس.
-  const view = Object.assign({}, settings, { hasClientSecret: !!settings.googleClientSecret });
+  const view = Object.assign({}, settings, {
+    hasClientSecret: !!settings.googleClientSecret,
+    hasFacebookToken: !!settings.facebookToken
+  });
   delete view.googleClientSecret;
+  delete view.facebookToken;
   const policy = security.sessionPolicy({});
   const sessionView = session
     ? {
@@ -608,6 +612,25 @@ async function handle(req, res) {
   }
 
   // --- تيليجرام
+  if (p === '/settings/facebook' && method === 'POST') {
+    const { fields } = await form(req);
+    const raw = String(fields.facebook_token || '').trim();
+    if (!raw) return redirect(res, notice('/settings', 'الصق التوكن الأول', 'err'));
+    store.setSettings({ facebookToken: raw });
+    return redirect(res, notice('/settings', 'توكن فيسبوك اتحفظ'));
+  }
+  if (p === '/settings/facebook/clear' && method === 'POST') {
+    store.setSettings({ facebookToken: '' });
+    return redirect(res, notice('/settings', 'توكن فيسبوك اتشال'));
+  }
+  if (p === '/settings/facebook/check' && method === 'POST') {
+    try {
+      const r = await require('./lib/facebook').checkToken(store.getSettings().facebookToken);
+      return sendJson(res, 200, Object.assign({ atLabel: new Date().toLocaleString('ar-EG', { hour12: false, timeZone: 'Africa/Cairo' }) }, r));
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, code: 'error', message: logsafe.line(e.message, 160) });
+    }
+  }
   if (p === '/settings/telegram' && method === 'GET') {
     return sendJson(res, 200, notifycfg.status());
   }

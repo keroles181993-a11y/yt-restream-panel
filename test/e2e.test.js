@@ -154,8 +154,8 @@ function shot(name, html) {
 
     // 4b) الستة عيوب اللي اتلقطت بعد أول نشر
     const settingsPage = await req('/settings');
-    check('settings: youtube shows as linked', /مربوط/.test(settingsPage.text) && !/لسه مش محفوظ/.test(settingsPage.text),
-      (settingsPage.text.match(/مش مربوط|لسه مش محفوظ/g) || []).join(','));
+    check('settings: youtube shows as linked', /مربوط/.test(settingsPage.text) && /محفوظ حاليًا:/.test(settingsPage.text),
+      (settingsPage.text.match(/مش مربوط|محفوظ حاليًا:/g) || []).join(','));
     check('settings: no Invalid Date', !/Invalid Date/.test(settingsPage.text));
     check('settings: no undefined in the session line', !/undefined ساعة/.test(settingsPage.text));
     const livePage = await req('/');
