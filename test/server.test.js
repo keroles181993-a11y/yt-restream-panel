@@ -18,6 +18,7 @@ const env = Object.assign({}, process.env, {
   PORT: String(PORT),
   SESSION_SECRET: 'test-secret',
   RAILWAY_GIT_COMMIT_SHA: 'deadbeefcafe1234567890',
+  PANEL_PASSWORD: 'panel-test-pass',
   YT_DLP_BIN: '/bin/false'
 });
 
@@ -86,8 +87,10 @@ function ok(name, cond, extra) {
     const login = await req('/login');
     ok('login page renders', login.status === 200 && login.text.includes('دخول'), String(login.status));
 
-    const setup = await req('/login', form({ name: 'kero', password: 'secret123' }));
-    ok('first user setup redirects', setup.status === 303 && !!cookie, setup.status + ' cookie=' + cookie);
+    const badLogin = await req('/login', form({ name: '', password: 'wrong' }));
+    ok('wrong owner password is refused', badLogin.status === 401, String(badLogin.status));
+    const setup = await req('/login', form({ name: '', password: 'panel-test-pass' }));
+    ok('owner logs in with the panel password only', setup.status === 303 && !!cookie, setup.status + ' cookie=' + cookie);
 
     const home = await req('/');
     ok('home renders', home.status === 200, String(home.status));
