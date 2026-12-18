@@ -115,6 +115,15 @@ const results = [];
   if (!caps.initialBurst && pacing.includes('initial_burst')) { console.error('FAIL pacing asks for a missing option'); process.exitCode = 1; }
 }
 
+// مفيش تعريفين لنفس الدالة في القوالب — التعريف التاني بيغطي الأول بصمت
+{
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'html.js'), 'utf8');
+  const names = (src.match(/^function ([A-Za-z_$][\w$]*)\(/gm) || []).map((l) => l.replace(/^function /, '').replace(/\($/, ''));
+  const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
+  console.log('  ok check: duplicate template functions ->', dup.length ? dup.join(', ') : 'none');
+  if (dup.length) { console.error('FAIL duplicate function definitions: ' + dup.join(', ')); process.exitCode = 1; }
+}
+
 // يوتيوب قفل البث: البانل لازم يعرف ويوقف، ومش يعيد من نفسه
 {
   const st = require('../lib/stream');
@@ -282,8 +291,9 @@ function ok(name, cond, extra) {
 
     const addSource = await req('/sources/add', form({ name: 'كنيسة', url: 'https://example.com/live.m3u8' }));
     ok('add source redirects', addSource.status === 303, String(addSource.status));
-    const home2 = await req('/');
-    ok('source appears on home', home2.text.includes('كنيسة'));
+    // المصادر بقت في تابها؛ الرئيسية بقت لوحة تحكم
+    const srcPage2 = await req('/source');
+    ok('the added source appears on the source tab', srcPage2.text.includes('كنيسة'));
 
     const addDest = await req('/destinations/add', form({
       name: 'يوتيوب', platform: 'youtube', server_url: 'rtmps://a.rtmp.youtube.com:443/live2', key: 'abcd-1234-efgh-5678'

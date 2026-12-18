@@ -277,7 +277,10 @@ async function handle(req, res) {
       lastBroadcast: store.getLastBroadcast(),
       buildLine: buildinfo.line()
     });
-    return sendHtml(res, 200, html.panelPage(data));
+    // أرقام لوحة التحكم من كاش ساعة؛ لو فشلت اللوحة بتفتح من غيرها
+    return require('./lib/stats').get(false)
+      .then((stats) => sendHtml(res, 200, html.dashboardPage(Object.assign({}, data, { stats, samples: (data.status && data.status.samples) || [] }))))
+      .catch(() => sendHtml(res, 200, html.dashboardPage(Object.assign({}, data, { stats: null, samples: [] }))));
   }
   if (p === '/overlay' && method === 'GET') {
     const data = pageData(req, session, {
