@@ -185,4 +185,21 @@ if (failures.length) {
   });
 }
 
+
+// HLS مباشر: بداية من آخر القائمة ومعدل 1.0 من أول باكيت
+{
+  const hls = pipeline.inputArgs('https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1/a.m3u8?x=1').join(' ');
+  check('hls input starts at the live edge', () => { assert.ok(hls.includes('-live_start_index -1'), hls); });
+  check('hls input paces at 1.0 from the first packet', () => { assert.ok(hls.includes('-readrate 1') && hls.includes('-readrate_initial_burst 0'), hls); });
+  check('hls input no longer relies on bare -re', () => { assert.ok(!/ -re /.test(' ' + hls + ' '), hls); });
+  const rtmp = pipeline.inputArgs('rtmp://a.example/live/key').join(' ');
+  check('a non-hls input does not get hls options', () => { assert.ok(!rtmp.includes('live_start_index'), rtmp); });
+  check('isHlsUrl knows a manifest when it sees one', () => {
+    assert.ok(pipeline.isHlsUrl('https://x/y.m3u8?a=1'));
+    assert.ok(pipeline.isHlsUrl('https://manifest.googlevideo.com/api/manifest/hls_playlist/x'));
+    assert.ok(!pipeline.isHlsUrl('rtmp://a/b'));
+    assert.ok(!pipeline.isHlsUrl('https://cdn/x.mp4'));
+  });
+}
+
 console.log('OK ' + passed + ' checks passed');

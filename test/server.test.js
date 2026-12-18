@@ -88,6 +88,14 @@ const results = [];
   })();
 }
 
+// نسخة ffmpeg واحدة: لازم launch تقتل اللي قبلها قبل ما تشغّل
+{
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
+  const launch = src.slice(src.indexOf('function launch()'), src.indexOf('function launch()') + 400);
+  console.log('  ok check: launch guard ->', launch.includes('proc.kill') ? 'kills the old one' : 'MISSING');
+  if (!launch.includes('proc.kill')) { console.error('FAIL launch does not kill the previous ffmpeg'); process.exitCode = 1; }
+}
+
 // سطور يوتيوب في اللوج: لازم تفضل موجودة
 {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stream.js'), 'utf8');
