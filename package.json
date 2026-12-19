@@ -1,13 +1,12 @@
 {
-  "name": "soteria-restream",
-  "version": "10.3.0",
+  "name": "yt-restream-panel",
+  "version": "9.0.0",
   "private": true,
-  "description": "نظام إعادة بث: استقبال OBS → mediamtx → توزيع على يوتيوب وفيسبوك، في حاوية واحدة",
-  "main": "entrypoint.js",
+  "description": "لوحة بث مباشر: تسحب من رابط مصدر وترسل ليوتيوب وفيسبوك",
+  "main": "server.js",
   "scripts": {
-    "start": "node entrypoint.js",
-    "ingest": "node ingest/ingest.js",
-    "dist": "node distribution/server.js"
+    "start": "node server.js",
+    "test": "node test/pipeline.test.js && node test/encode.test.js && node test/server.test.js"
   },
   "engines": {
     "node": ">=20"
