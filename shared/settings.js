@@ -10,7 +10,8 @@
  * Shape:
  *   { version: 1,
  *     panel: { hash: 'scrypt$<salt>$<key>', updated_at: ISO | null },
- *     obs:   { key: '<stream key>',           updated_at: ISO | null } }
+ *     obs:   { key: '<stream key>', updated_at: ISO | null,
+ *              server: 'rtmp://host:port/live', server_updated_at: ISO | null } }
  */
 
 const fs = require('node:fs');
@@ -28,7 +29,11 @@ function fileOf(dataDir) {
 }
 
 function empty() {
-  return { version: 1, panel: { hash: '', updated_at: null }, obs: { key: '', updated_at: null } };
+  return {
+    version: 1,
+    panel: { hash: '', updated_at: null },
+    obs: { key: '', server: '', updated_at: null, server_updated_at: null },
+  };
 }
 
 function read(dataDir) {
@@ -40,6 +45,8 @@ function read(dataDir) {
       if (parsed.panel && typeof parsed.panel.updated_at === 'string') out.panel.updated_at = parsed.panel.updated_at;
       if (parsed.obs && typeof parsed.obs.key === 'string') out.obs.key = parsed.obs.key;
       if (parsed.obs && typeof parsed.obs.updated_at === 'string') out.obs.updated_at = parsed.obs.updated_at;
+      if (parsed.obs && typeof parsed.obs.server === 'string') out.obs.server = parsed.obs.server;
+      if (parsed.obs && typeof parsed.obs.server_updated_at === 'string') out.obs.server_updated_at = parsed.obs.server_updated_at;
     }
   } catch (e) {
     // missing or unreadable: the caller decides what "no settings" means

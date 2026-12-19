@@ -1,6 +1,6 @@
 {
   "name": "soteria-restream",
-  "version": "10.2.0",
+  "version": "10.3.0",
   "private": true,
   "description": "نظام إعادة بث: استقبال OBS → mediamtx → توزيع على يوتيوب وفيسبوك، في حاوية واحدة",
   "main": "entrypoint.js",

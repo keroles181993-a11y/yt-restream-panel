@@ -19,22 +19,29 @@ const crypto = require('node:crypto');
 const { Broker } = require('./broker');
 const settingsStore = require('../shared/settings');
 
+// Any environment value that is not a sane number falls back to the default:
+// a bad PORT must never stop the panel from binding.
+function numOr(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 const cfg = {
-  port: Number(process.env.PORT || 8080),
+  port: numOr(process.env.PORT, 8080),
   envPassword: String(process.env.DIST_PASSWORD || ''),
   api: String(process.env.MEDIAMTX_API || 'http://127.0.0.1:9997').replace(/\/+$/, ''),
   rtmp: String(process.env.MEDIAMTX_RTMP || 'rtmp://127.0.0.1:1935').replace(/\/+$/, ''),
   sourcePath: String(process.env.SOURCE_PATH || ''),
   dataDir: String(process.env.DATA_DIR || '/data'),
-  rtmpPort: Number(process.env.RTMP_PORT || 1936),
+  rtmpPort: numOr(process.env.RTMP_PORT, 1936),
   ffmpeg: String(process.env.FFMPEG_PATH || 'ffmpeg'),
-  pollMs: Number(process.env.SOURCE_POLL_MS || 2000),
-  ringBytes: Number(process.env.BUFFER_BYTES || 1572864),
+  pollMs: numOr(process.env.SOURCE_POLL_MS, 2000),
+  ringBytes: numOr(process.env.BUFFER_BYTES, 1572864),
   standbyText: process.env.STANDBY_TEXT === undefined ? 'سنعود قريبًا' : process.env.STANDBY_TEXT,
   standbyFont: String(process.env.STANDBY_FONT || '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'),
   standbyColor: String(process.env.STANDBY_COLOR || '0x0b1f3a'),
   standbySize: String(process.env.STANDBY_SIZE || '1280x720'),
-  standbyFps: Number(process.env.STANDBY_FPS || 25),
+  standbyFps: numOr(process.env.STANDBY_FPS, 25),
   standbyBitrate: String(process.env.STANDBY_BITRATE || '600k'),
 };
 
@@ -44,20 +51,31 @@ const LOG_DIR = path.join(STATE_DIR, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'distribution.log');
 const SHARED_DIR = path.join(cfg.dataDir, 'shared');
 
-function fatal(msg) {
-  process.stderr.write(JSON.stringify({ ts: new Date().toISOString(), svc: 'distribution', event: 'fatal', error: msg }) + '\n');
-  process.exit(1);
+// Nothing here exits the process. A panel that cannot write its data still has
+// to bind PORT and answer /healthz, and say what is wrong in the log and on the
+// page: a container that exits takes the whole site down with it.
+const problems = [];
+function noteProblem(code, detail) {
+  const item = { code, detail: String(detail == null ? '' : detail), at: new Date().toISOString() };
+  problems.push(item);
+  if (problems.length > 20) problems.shift();
+  try {
+    process.stdout.write(JSON.stringify({ ts: item.at, svc: 'distribution', event: 'problem', code, detail: item.detail }) + '\n');
+  } catch (e) { /* nothing left to do */ }
 }
 
-// A missing panel password is NOT fatal any more: that fatal is what crashed the
-// Railway deployment. The panel starts, serves the first-run setup page, and
-// nothing else until a password is stored. DIST_PASSWORD stays as an override.
 if (cfg.envPassword && cfg.envPassword.length < 6) {
-  fatal('DIST_PASSWORD must be at least 6 characters when it is set');
+  noteProblem('dist_password_ignored', 'DIST_PASSWORD is shorter than 6 characters; ignoring it');
 }
 
+// where the state and settings live; if any of it cannot be created we keep
+// running from memory and show it on the page
+let dataDirWritable = true;
 for (const d of [STATE_DIR, LOG_DIR, SHARED_DIR]) {
-  try { fs.mkdirSync(d, { recursive: true }); } catch (e) { fatal('cannot create ' + d + ': ' + e.message); }
+  try { fs.mkdirSync(d, { recursive: true }); } catch (e) {
+    dataDirWritable = false;
+    noteProblem('data_dir_unwritable', 'cannot create ' + d + ': ' + (e && e.message ? e.message : e));
+  }
 }
 
 // ---------------------------------------------------------------- settings --
@@ -75,11 +93,24 @@ function verifyPanelPassword(pw) {
   }
   return settingsStore.verifyPassword(pw, settings.panel.hash);
 }
+// write the settings file; on failure keep the value in memory so the panel
+// keeps working this run, and surface the failure
+function persist(next) {
+  settings = next;
+  try {
+    settingsStore.write(cfg.dataDir, next);
+    return true;
+  } catch (e) {
+    dataDirWritable = false;
+    noteProblem('settings_write_failed', e && e.message ? e.message : String(e));
+    return false;
+  }
+}
 function setPanelPassword(pw) {
   const next = JSON.parse(JSON.stringify(settings));
   next.panel.hash = settingsStore.hashPassword(pw);
   next.panel.updated_at = new Date().toISOString();
-  settings = settingsStore.write(cfg.dataDir, next);
+  return persist(next);
 }
 function obsKey() {
   return String(process.env.OBS_PASSWORD || '') || String(settings.obs.key || '');
@@ -88,20 +119,24 @@ function obsKeySource() {
   if (process.env.OBS_PASSWORD) return 'env';
   return settings.obs.key ? 'panel' : 'none';
 }
-// Railway injects these two into the service as soon as a TCP proxy exists.
-// They are read per request, not at boot, so the card starts working the moment
-// the proxy is added, with no redeploy.
-function railwayTcp() {
-  const domain = String(process.env.RAILWAY_TCP_PROXY_DOMAIN || '').trim();
-  const port = String(process.env.RAILWAY_TCP_PROXY_PORT || '').trim();
-  const ready = /^[a-z0-9.-]+$/i.test(domain) && /^\d{1,5}$/.test(port);
-  return { domain, port, ready };
+// The address OBS publishes to. Stored like every other setting, editable in the
+// panel, and prefilled with the address Railway gave this service so it is
+// copyable before anyone types anything. No environment variable is read for it.
+const DEFAULT_OBS_SERVER = 'rtmp://turntable.proxy.rlwy.net:26940/live';
+function obsServer() {
+  return String(settings.obs.server || '') || DEFAULT_OBS_SERVER;
+}
+function setObsServer(url) {
+  const next = JSON.parse(JSON.stringify(settings));
+  next.obs.server = String(url);
+  next.obs.server_updated_at = new Date().toISOString();
+  return persist(next);
 }
 function setObsKey(key) {
   const next = JSON.parse(JSON.stringify(settings));
   next.obs.key = String(key);
   next.obs.updated_at = new Date().toISOString();
-  settings = settingsStore.write(cfg.dataDir, next);
+  return persist(next);
 }
 
 // single-use token for the first-run form; rotated after every attempt
@@ -162,10 +197,15 @@ function load() {
   }
 }
 function save() {
-  const tmp = STATE_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, STATE_FILE);
-  try { fs.chmodSync(STATE_FILE, 0o600); } catch (e) {}
+  try {
+    const tmp = STATE_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, STATE_FILE);
+    try { fs.chmodSync(STATE_FILE, 0o600); } catch (e) {}
+  } catch (e) {
+    dataDirWritable = false;
+    noteProblem('state_write_failed', e && e.message ? e.message : String(e));
+  }
 }
 
 const state = load();
@@ -442,6 +482,7 @@ pre{background:#0a1020;border:1px solid #223050;border-radius:8px;padding:10px;m
 <header><h1>لوحة التوزيع — خدمة مستقلة</h1><div id="hd" class="mut"></div></header>
 <main>
 ${logged ? `
+<div id="probs"></div>
 <div class="card"><div class="row" style="justify-content:space-between">
   <div><div class="mut">حالة التوزيع</div><div id="st" class="row" style="margin-top:6px"></div></div>
   <div class="row"><button id="start">تشغيل</button><button class="ghost" id="stop">إيقاف</button><button class="ghost" id="logout">خروج</button></div>
@@ -470,6 +511,8 @@ let CSRF='';
 const j=async(u,o)=>{o=o||{};o.headers=Object.assign({'content-type':'application/json','x-csrf':CSRF},o.headers||{});const r=await fetch(u,o);return r.json()};
 async function refresh(){const s=await j('/api/status');CSRF=s.csrf||CSRF;
  document.getElementById('hd').textContent='مدة التشغيل: '+s.uptime_s+' ث';
+ const pb=document.getElementById('probs');
+ pb.innerHTML=(s.problems&&s.problems.length)?('<div class="warn">فيه مشكلة في الحفظ على '+s.data_dir+': '+s.problems.join(' · ')+' — اللوحة شغالة، بس أي إعداد بيتحفظ في الذاكرة بس وممكن يضيع مع إعادة التشغيل.</div>'):'';
  document.getElementById('st').innerHTML='<span class="pill '+(s.running?'on':'off')+'">'+(s.running?'شغالة':'موقوفة')+'</span>'+
   '<span class="pill '+(s.source.available?'on':'off')+'">المصدر: '+(s.source.available?('متاح — '+s.source.path):'غير متاح')+'</span>'+
   '<span class="pill '+(s.mediator.reachable?'on':'off')+'">الوسيط: '+(s.mediator.reachable?'متصل':'غير متصل')+'</span>';
@@ -491,17 +534,17 @@ function fallbackCopy(txt){const t=document.createElement('textarea');t.value=tx
 function copyVal(txt,btn){const done=()=>{const o=btn.textContent;btn.textContent='اتنسخ';setTimeout(()=>{btn.textContent=o},1600)};
  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done).catch(()=>{fallbackCopy(txt);done()})}else{fallbackCopy(txt);done()}}
 async function loadObs(){const s=await j('/api/obs');const box=document.getElementById('obsbox');let h='';
- if(s.tcp_ready){
-  h+='<div class="row" style="align-items:flex-end;margin-bottom:10px"><div style="flex:1;min-width:200px"><label>Server</label><div class="val">'+esc(s.server_url)+'</div></div><button data-copy="url">نسخ</button></div>';
- }else{
-  h+='<div class="warn">لسه مفيش TCP Proxy على الخدمة، فمفيش عنوان للبث بعد.'+
-   '<div dir="ltr" style="text-align:left;margin:8px 0;font-family:ui-monospace,Menlo,Consolas,monospace">Railway → Settings → Networking → Add TCP Proxy → Internal Port = '+s.rtmp_port+'</div>'+
-   'أول ما تضيفه، الصفحة دي هتعرض عنوان السيرفر لوحدها، من غير أي إعادة نشر.</div>';
- }
- h+='<div class="row" style="align-items:flex-end;margin-top:10px"><div style="flex:1;min-width:200px"><label>Stream Key</label><div class="val">'+(s.key_set?esc(s.stream_key):'<span class="mut">مفيش مفتاح محدد — حدده من الخانة اللي تحت</span>')+'</div></div>'+(s.key_set?'<button data-copy="key">نسخ</button>':'')+'</div>';
+ h+='<div class="row" style="align-items:flex-end;margin-bottom:10px"><div style="flex:1;min-width:200px"><label>Server</label><div class="val">'+esc(s.server_url)+'</div></div><button data-copy="url">نسخ</button></div>';
+ h+='<div class="row" style="align-items:flex-end;margin-bottom:10px"><div style="flex:1;min-width:200px"><label>Stream Key</label><div class="val">'+(s.key_set?esc(s.stream_key):'<span class="mut">مفيش مفتاح محدد — حدده من الخانة اللي تحت</span>')+'</div></div>'+(s.key_set?'<button data-copy="key">نسخ</button>':'')+'</div>';
+ h+='<div class="row" style="margin-top:6px"><input id="obsurl" dir="ltr" value="'+esc(s.server_url)+'" style="max-width:460px"><button id="obsurlsave" class="ghost">حفظ العنوان</button></div>';
+ h+='<div id="obsurlmsg" class="mut" style="margin-top:6px">'+(s.server_default?'ده العنوان اللي Railway بيديه للخدمة. لو اتغير، عدّله من الخانة دي.':'العنوان محفوظ من اللوحة.')+'</div>';
  box.innerHTML=h;
  const bu=box.querySelector('[data-copy="url"]');if(bu)bu.onclick=()=>copyVal(s.server_url,bu);
- const bk=box.querySelector('[data-copy="key"]');if(bk)bk.onclick=()=>copyVal(s.stream_key,bk);}
+ const bk=box.querySelector('[data-copy="key"]');if(bk)bk.onclick=()=>copyVal(s.stream_key,bk);
+ document.getElementById('obsurlsave').onclick=async()=>{const v=document.getElementById('obsurl').value.trim();
+  const r=await j('/api/obs-server',{method:'POST',body:JSON.stringify({url:v})});
+  document.getElementById('obsurlmsg').textContent=r.ok?('اتحفظ.'+(r.persisted?'':' بس مش اتكتب على الديسك — البيانات مش بتتحفظ.')):('مرفوض: '+(r.error||''));
+  if(r.ok)loadObs();};}
 async function loadSettings(){const s=await j('/api/settings');
  document.getElementById('pwmsg').textContent=s.env_password?'كلمة السر جاية من متغير DIST_PASSWORD على Railway — امسحه لو عايز تغيرها من هنا.':'';}
 document.getElementById('obskeysave').onclick=async()=>{const v=document.getElementById('obskeyin').value.trim();
@@ -554,7 +597,14 @@ ${err ? `<div class="err">${err}</div>` : ''}
 </div></main></body></html>`;
 
 // -------------------------------------------------------------- http app --
-const server = http.createServer(async (req, res) => {
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((e) => {
+    noteProblem('request_failed', (e && e.message ? e.message : e) + ' ' + String(req.url || ''));
+    try { if (!res.headersSent) send(res, 500, { error: 'internal' }); else res.end(); } catch (e2) { /* gone */ }
+  });
+});
+
+async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
 
@@ -566,6 +616,9 @@ const server = http.createServer(async (req, res) => {
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
       password_set: hasPanelPassword(),
       obs_key_set: Boolean(obsKey()),
+      data_dir: cfg.dataDir,
+      data_dir_writable: dataDirWritable,
+      problems: problems.map((x) => x.code),
     });
   }
 
@@ -658,21 +711,26 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  // exactly what goes into OBS: the server URL from Railway's TCP proxy and
-  // the panel's stream key. Both read per request.
+  // exactly what goes into OBS: the stored server address and the stream key.
   if (req.method === 'GET' && p === '/api/obs') {
-    const tcp = railwayTcp();
     const key = obsKey();
     return send(res, 200, {
-      tcp_ready: tcp.ready,
-      tcp_domain: tcp.domain || null,
-      tcp_port: tcp.port || null,
-      rtmp_port: cfg.rtmpPort,
-      server_url: tcp.ready ? 'rtmp://' + tcp.domain + ':' + tcp.port + '/live' : null,
+      server_url: obsServer(),
+      server_default: !settings.obs.server,
+      server_updated_at: settings.obs.server_updated_at || null,
       key_set: Boolean(key),
       stream_key: key,
       key_source: obsKeySource(),
     });
+  }
+
+  if (req.method === 'POST' && p === '/api/obs-server') {
+    const body = await readBody(req);
+    const url = String(body.url || '').trim();
+    if (!/^r?tmps?:\/\/[^\s]+$/i.test(url)) return send(res, 400, { error: 'bad_url' });
+    setObsServer(url);
+    log('obs_server_set', { url });
+    return send(res, 200, { ok: true, server_url: obsServer(), persisted: dataDirWritable });
   }
 
   if (req.method === 'POST' && p === '/api/obs-key') {
@@ -722,6 +780,9 @@ const server = http.createServer(async (req, res) => {
       source: { available: source.available, path: source.path, since: source.since },
       destinations: state.destinations.map((d) => publicDest(d, bs)),
       pull: bs.reader,
+      data_dir: cfg.dataDir,
+      data_dir_writable: dataDirWritable,
+      problems: problems.map((x) => x.code),
     });
   }
 
@@ -799,7 +860,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   send(res, 404, { error: 'not_found' });
-});
+}
 
 // ------------------------------------------------------------------- boot --
 if (setupOpen) {
@@ -832,7 +893,34 @@ async function tick() {
 tick().catch((e) => log('tick_error', { error: sanitize(e.message) }));
 setInterval(() => { tick().catch((e) => log('tick_error', { error: sanitize(e.message) })); }, cfg.pollMs);
 
-server.listen(cfg.port, () => log('listening', { port: cfg.port }));
+// A failed bind is logged and retried: the panel must end up listening on PORT.
+let listenAttempts = 0;
+function listen() {
+  listenAttempts += 1;
+  try {
+    server.listen(cfg.port, () => {
+      listenAttempts = 0;
+      log('listening', { port: cfg.port });
+    });
+  } catch (e) {
+    noteProblem('listen_failed', e && e.message ? e.message : String(e));
+    setTimeout(listen, Math.min(10000, 1000 * listenAttempts));
+  }
+}
+server.on('error', (e) => {
+  noteProblem('listen_error', (e && e.code ? e.code : '') + ' ' + (e && e.message ? e.message : ''));
+  setTimeout(listen, Math.min(10000, 1000 * Math.max(1, listenAttempts)));
+});
+listen();
+
+// Last line of defence: nothing an environment value or a bad request can do
+// should end this process. Problems are logged and shown, never fatal.
+process.on('uncaughtException', (e) => {
+  noteProblem('uncaught', e && e.stack ? e.stack.split('\n')[0] : String(e));
+});
+process.on('unhandledRejection', (e) => {
+  noteProblem('unhandled_rejection', e && e.message ? e.message : String(e));
+});
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => {

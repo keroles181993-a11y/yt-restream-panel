@@ -23,30 +23,33 @@ function say(prefix, line) {
   else process.stdout.write(JSON.stringify({ ts: new Date().toISOString(), svc: prefix, line }) + '\n');
 }
 
-function fatal(message) {
-  process.stderr.write(JSON.stringify({ ts: new Date().toISOString(), svc: 'entrypoint', event: 'fatal', error: message }) + '\n');
-  process.exit(1);
+// ---- الإعدادات: كل حاجة من متغيرات Railway، ومفيش أسرار افتراضية -------------
+// كل الأرقام بتتقرأ بأمان: أي قيمة غلط بترجع للافتراضي بدل ما توقّع الحاوية.
+function numOr(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 && n < 65536 ? n : fallback;
 }
 
-// ---- الإعدادات: كل حاجة من متغيرات Railway، ومفيش أسرار افتراضية -------------
 const cfg = {
   obsPassword: String(process.env.OBS_PASSWORD || ''),
   distPassword: String(process.env.DIST_PASSWORD || ''),
-  rtmpPort: Number(process.env.RTMP_PORT || 1936),
+  rtmpPort: numOr(process.env.RTMP_PORT, 1936),
   upstreamHost: process.env.UPSTREAM_HOST || '127.0.0.1',
-  upstreamPort: Number(process.env.UPSTREAM_PORT || 1935),
+  upstreamPort: numOr(process.env.UPSTREAM_PORT, 1935),
   mediamtxApi: process.env.MEDIAMTX_API || 'http://127.0.0.1:9997',
   mediamtxRtmp: process.env.MEDIAMTX_RTMP || 'rtmp://127.0.0.1:1935',
-  port: Number(process.env.PORT || 8080),
+  port: numOr(process.env.PORT, 8080),
   dataDir: process.env.DATA_DIR || '/data',
   mediamtxBin: process.env.MEDIAMTX_BIN || 'mediamtx',
   mediamtxConf: process.env.MEDIAMTX_CONF || defaultMtxConf()
 };
 
-// مفيش خروج بسبب كلمة سر أو مفتاح ناقص: اللوحة بتقوم، ولو مفيش كلمة سر بتفتح
-// صفحة التهيئة، ولو مفيش مفتاح بث الاستقبال بيرفض كل النشر. ده كان سبب وقوع النشر.
+// مفيش خروج بسبب أي إعداد: الحاوية بتقوم على أي حال، وأي مشكلة بتتكتب في اللوج
+// وبتظهر في اللوحة. الحاوية اللي بتقف بتخلي الموقع كله واقع.
 if (cfg.rtmpPort === cfg.upstreamPort) {
-  fatal('RTMP_PORT و UPSTREAM_PORT لازم يكونوا مختلفين (الاتنين ' + cfg.rtmpPort + ')');
+  const moved = cfg.upstreamPort + 1;
+  say('entrypoint', 'تحذير: RTMP_PORT نفس UPSTREAM_PORT (' + cfg.rtmpPort + ') — بنقل الاستقبال لـ' + moved);
+  cfg.rtmpPort = moved;
 }
 
 // /data لازم يكون موجود: عليه الإعدادات المشتركة وحالة اللوحة
@@ -108,13 +111,12 @@ function start(name, bin, args, env, opts) {
     }
     const done = (restarts.get(name) || 0) + 1;
     restarts.set(name, done);
-    if (done > rec.maxRestarts) {
-      say(name, 'توقف ' + done + ' مرات — مش هعيد تشغيله تاني');
-      if (rec.critical) shutdown('critical service failed: ' + name, 1);
-      return;
+    if (done === rec.maxRestarts + 1) {
+      // بنقولها مرة واحدة، وبنسيب الحاوية شغالة: إيقاف الحاوية بيوقّع الموقع كله
+      say(name, 'توقف ' + done + ' مرات — هفضل أحاول أعيد تشغيله');
     }
-    const wait = Math.min(5000, 500 * done);
-    say(name, 'هعيد تشغيله بعد ' + wait + 'ms (محاولة ' + done + '/' + rec.maxRestarts + ')');
+    const wait = Math.min(10000, 500 * done);
+    say(name, 'هعيد تشغيله بعد ' + wait + 'ms (محاولة ' + done + ')');
     setTimeout(() => { if (!shuttingDown) start(name, bin, args, env, o); }, wait);
   });
 
@@ -166,12 +168,9 @@ function startDist() {
     maxRestarts: 0,
     onCrash: () => {
       distCrashes += 1;
-      if (distCrashes >= 3) {
-        shutdown('distribution وقع ' + distCrashes + ' مرات', 1);
-        return;
-      }
-      const wait = 1000 * distCrashes;
-      say('dist', 'هعيد تشغيله بعد ' + wait + 'ms (محاولة ' + distCrashes + '/3)');
+      if (distCrashes === 3) say('dist', 'وقع ' + distCrashes + ' مرات — هفضل أحاول، الحاوية مش هتقف');
+      const wait = Math.min(10000, 1000 * distCrashes);
+      say('dist', 'هعيد تشغيله بعد ' + wait + 'ms (محاولة ' + distCrashes + ')');
       setTimeout(() => { if (!shuttingDown) startDist(); }, wait);
     }
   });
@@ -186,7 +185,10 @@ say('entrypoint', 'مصدر كلمة السر: ' + (cfg.distPassword ? 'متغي
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => shutdown(sig, 0));
 }
+// خطأ غير متوقع في الحاوية نفسها: بنسجله وبنسيب الحاوية شغالة. إيقافها بيوقّع الموقع.
 process.on('uncaughtException', (e) => {
   say('entrypoint', 'خطأ غير متوقع: ' + (e && e.stack ? e.stack.split('\n')[0] : e));
-  shutdown('uncaughtException', 1);
+});
+process.on('unhandledRejection', (e) => {
+  say('entrypoint', 'رفض غير معالج: ' + (e && e.message ? e.message : e));
 });

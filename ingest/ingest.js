@@ -48,7 +48,11 @@ function fatal(msg) {
   process.exit(1);
 }
 
-if (!cfg.upstreamHost) fatal('UPSTREAM_HOST is required');
+// عنوان الوسيط: قيمة فاضية أو غلط بترجع للافتراضي بدل ما توقّع الاستقبال
+if (!cfg.upstreamHost) {
+  cfg.upstreamHost = '127.0.0.1';
+  log('config_warning', { field: 'UPSTREAM_HOST', used: cfg.upstreamHost });
+}
 
 // ---- the stream key: panel-owned file, env as an override ------------------
 // No key is not fatal: the process stays up and refuses every publish until a
