@@ -17,13 +17,16 @@
 const net = require('net');
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
+const settingsStore = require('../shared/settings');
 
 const cfg = {
   rtmpPort: Number(process.env.RTMP_PORT || 1935),
   httpPort: Number(process.env.PORT || 0),
   upstreamHost: process.env.UPSTREAM_HOST || '127.0.0.1',
   upstreamPort: Number(process.env.UPSTREAM_PORT || 1935),
-  password: process.env.OBS_PASSWORD || '',
+  dataDir: process.env.DATA_DIR || '/data',
+  envPassword: String(process.env.OBS_PASSWORD || ''),
   authTimeoutMs: Number(process.env.AUTH_TIMEOUT_MS || 10000),
   maxPendingBytes: Number(process.env.MAX_PENDING_BYTES || 1048576),
   maxPreAuthBytes: Number(process.env.MAX_PREAUTH_BYTES || 2097152),
@@ -45,10 +48,36 @@ function fatal(msg) {
   process.exit(1);
 }
 
-// ---- mandatory configuration, fail closed, never log the secret -------------
-if (!cfg.password) fatal('OBS_PASSWORD is required and must not be empty');
-if (cfg.password.length < 6) fatal('OBS_PASSWORD must be at least 6 characters');
 if (!cfg.upstreamHost) fatal('UPSTREAM_HOST is required');
+
+// ---- the stream key: panel-owned file, env as an override ------------------
+// No key is not fatal: the process stays up and refuses every publish until a
+// key is set in the panel. A Railway variable still wins, so a broken or
+// missing settings file can never lock the owner out.
+let fileKey = String(settingsStore.read(cfg.dataDir).obs.key || '');
+
+function expectedKey() {
+  return cfg.envPassword || fileKey;
+}
+function keySource() {
+  if (cfg.envPassword) return 'env';
+  return fileKey ? 'panel' : 'none';
+}
+function reloadKey() {
+  const next = String(settingsStore.read(cfg.dataDir).obs.key || '');
+  if (next === fileKey) return;
+  fileKey = next;
+  log('key_updated', {
+    source: keySource(),
+    key_set: Boolean(expectedKey()),
+    key_len: expectedKey().length,
+  });
+}
+
+// poll the shared file: fs.watchFile is stat-polling, so it also survives an
+// atomic rename by the panel, and a missed event costs one interval
+fs.watchFile(settingsStore.fileOf(cfg.dataDir), { interval: 1000, persistent: false }, reloadKey);
+setInterval(reloadKey, 5000).unref();
 
 // ---- AMF0 (read only, enough for connect/createStream/publish) -------------
 function amf0ReadAll(buf) {
@@ -347,7 +376,9 @@ function handleClient(client, id) {
         const cmd = parseCommand(m);
         if (cmd && cmd.name === 'publish') {
           lastKeyLen = (cmd.stream || '').length;
-          if (cmd.stream !== cfg.password) return reject('bad_key');
+          const want = expectedKey();
+          if (!want) return reject('no_key');
+          if (cmd.stream !== want) return reject('bad_key');
           validated = true;
           stats.publishers++;
           clearTimeout(timer);
@@ -408,7 +439,15 @@ if (cfg.httpPort) {
   http.createServer((req, res) => {
     if (req.url === '/healthz') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, publishers: stats.publishers, conns: stats.conns, active: stats.active, rejects: stats.rejects }));
+      res.end(JSON.stringify({
+        ok: true,
+        publishers: stats.publishers,
+        conns: stats.conns,
+        active: stats.active,
+        rejects: stats.rejects,
+        key_set: Boolean(expectedKey()),
+        key_source: keySource(),
+      }));
       return;
     }
     res.writeHead(404, { 'content-type': 'application/json' });
@@ -443,8 +482,9 @@ server.listen(cfg.rtmpPort, () => {
     auth_timeout_ms: cfg.authTimeoutMs,
     max_pending_bytes: cfg.maxPendingBytes,
     max_preauth_bytes: cfg.maxPreAuthBytes,
-    password_set: true,
-    password_len: cfg.password.length,
+    key_set: Boolean(expectedKey()),
+    key_source: keySource(),
+    key_len: expectedKey().length,
     max_conns: cfg.maxConns,
     max_conns_per_ip: cfg.maxConnsPerIp,
     max_conn_rate_per_min: cfg.maxConnRatePerMin,

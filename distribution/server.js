@@ -17,10 +17,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { Broker } = require('./broker');
+const settingsStore = require('../shared/settings');
 
 const cfg = {
   port: Number(process.env.PORT || 8080),
-  password: String(process.env.DIST_PASSWORD || ''),
+  envPassword: String(process.env.DIST_PASSWORD || ''),
   api: String(process.env.MEDIAMTX_API || 'http://127.0.0.1:9997').replace(/\/+$/, ''),
   rtmp: String(process.env.MEDIAMTX_RTMP || 'rtmp://127.0.0.1:1935').replace(/\/+$/, ''),
   sourcePath: String(process.env.SOURCE_PATH || ''),
@@ -40,18 +41,82 @@ const STATE_DIR = path.join(cfg.dataDir, 'dist');
 const STATE_FILE = path.join(STATE_DIR, 'state.json');
 const LOG_DIR = path.join(STATE_DIR, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'distribution.log');
+const SHARED_DIR = path.join(cfg.dataDir, 'shared');
 
 function fatal(msg) {
   process.stderr.write(JSON.stringify({ ts: new Date().toISOString(), svc: 'distribution', event: 'fatal', error: msg }) + '\n');
   process.exit(1);
 }
 
-if (!cfg.password) fatal('DIST_PASSWORD is required and must not be empty');
-if (cfg.password.length < 6) fatal('DIST_PASSWORD must be at least 6 characters');
+// A missing panel password is NOT fatal any more: that fatal is what crashed the
+// Railway deployment. The panel starts, serves the first-run setup page, and
+// nothing else until a password is stored. DIST_PASSWORD stays as an override.
+if (cfg.envPassword && cfg.envPassword.length < 6) {
+  fatal('DIST_PASSWORD must be at least 6 characters when it is set');
+}
 
-for (const d of [STATE_DIR, LOG_DIR]) {
+for (const d of [STATE_DIR, LOG_DIR, SHARED_DIR]) {
   try { fs.mkdirSync(d, { recursive: true }); } catch (e) { fatal('cannot create ' + d + ': ' + e.message); }
 }
+
+// ---------------------------------------------------------------- settings --
+let settings = settingsStore.read(cfg.dataDir);
+const envPasswordSet = Boolean(cfg.envPassword);
+
+function hasPanelPassword() {
+  return envPasswordSet || Boolean(settings.panel.hash);
+}
+function verifyPanelPassword(pw) {
+  if (envPasswordSet) {
+    const a = Buffer.from(String(pw || ''));
+    const b = Buffer.from(cfg.envPassword);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  return settingsStore.verifyPassword(pw, settings.panel.hash);
+}
+function setPanelPassword(pw) {
+  const next = JSON.parse(JSON.stringify(settings));
+  next.panel.hash = settingsStore.hashPassword(pw);
+  next.panel.updated_at = new Date().toISOString();
+  settings = settingsStore.write(cfg.dataDir, next);
+}
+function obsKey() {
+  return String(process.env.OBS_PASSWORD || '') || String(settings.obs.key || '');
+}
+function obsKeySource() {
+  if (process.env.OBS_PASSWORD) return 'env';
+  return settings.obs.key ? 'panel' : 'none';
+}
+function setObsKey(key) {
+  const next = JSON.parse(JSON.stringify(settings));
+  next.obs.key = String(key);
+  next.obs.updated_at = new Date().toISOString();
+  settings = settingsStore.write(cfg.dataDir, next);
+}
+
+// single-use token for the first-run form; rotated after every attempt
+let setupNonce = crypto.randomBytes(24).toString('hex');
+
+// One-time setup code: printed once at boot while no password exists, required
+// by /setup, and dead the moment a password is stored. Without it anyone who
+// finds the public URL first could take the panel and its destination keys.
+const SETUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
+function newSetupCode() {
+  const bytes = crypto.randomBytes(12);
+  let out = '';
+  for (let i = 0; i < 12; i++) out += SETUP_ALPHABET[bytes[i] % SETUP_ALPHABET.length];
+  return out.slice(0, 4) + '-' + out.slice(4, 8) + '-' + out.slice(8, 12);
+}
+function normalizeSetupCode(v) {
+  return String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+function setupCodeOk(input) {
+  if (!setupCode) return false;
+  const a = Buffer.from(normalizeSetupCode(input));
+  const b = Buffer.from(normalizeSetupCode(setupCode));
+  return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+}
+let setupCode = hasPanelPassword() ? '' : newSetupCode();
 
 // ---------------------------------------------------------------- logging --
 const ring = [];
@@ -60,6 +125,8 @@ function sanitize(text) {
   for (const d of state.destinations) {
     if (d.key && d.key.length >= 4) out = out.split(d.key).join('***');
   }
+  const ok = obsKey();
+  if (ok && ok.length >= 4) out = out.split(ok).join('***');
   return out;
 }
 function log(event, fields) {
@@ -388,6 +455,17 @@ ${logged ? `
 <input id="durl" placeholder="rtmp://..." style="max-width:320px"><input id="dkey" placeholder="stream key" style="max-width:220px">
 <button id="add">إضافة</button></div>
 <div class="mut" style="margin-top:6px">المفتاح بيتخزن في state.json بصلاحيات 600 ومش بيظهر في اللوج.</div></div>
+<div class="card"><div class="mut" style="margin-bottom:8px">مفتاح OBS (مفتاح البث)</div>
+<div id="obskey" class="row" style="margin-bottom:8px"></div>
+<div class="row"><input id="obskeyin" placeholder="مفتاح جديد — ٦ حروف على الأقل" style="max-width:320px">
+<button id="obskeysave">حفظ المفتاح</button><button class="ghost" id="obskeyreveal">إظهار</button></div>
+<div id="obskeymsg" class="mut" style="margin-top:6px">ده المفتاح اللي بتحطه في OBS في خانة Stream Key. بيتقرأ من غير إعادة تشغيل.</div></div>
+<div class="card"><div class="mut" style="margin-bottom:8px">كلمة سر اللوحة</div>
+<div class="row"><input id="pwcur" type="password" placeholder="الحالية" style="max-width:200px">
+<input id="pwnew" type="password" placeholder="الجديدة" style="max-width:200px">
+<input id="pwnew2" type="password" placeholder="تأكيد الجديدة" style="max-width:200px">
+<button id="pwsave">تغيير</button></div>
+<div id="pwmsg" class="mut" style="margin-top:6px"></div></div>
 <div class="card"><div class="mut">آخر السجلات</div><pre id="logs"></pre></div>
 <script>
 let CSRF='';
@@ -410,6 +488,24 @@ document.getElementById('logout').onclick=async()=>{await j('/api/logout',{metho
 document.getElementById('add').onclick=async()=>{const name=dname.value.trim(),url=durl.value.trim(),key=dkey.value.trim();
  if(!name||!url)return;await j('/api/destinations',{method:'POST',body:JSON.stringify({name,url,key})});
  dname.value=durl.value=dkey.value='';refresh()};
+async function loadSettings(){const s=await j('/api/settings');
+ const pill='<span class="pill '+(s.has_obs_key?'on':'off')+'">'+(s.has_obs_key?'مفتاح محدد':'مفيش مفتاح')+'</span>';
+ const src=s.obs_key_source==='env'?'من متغير Railway (بيغلب كل حاجة)':s.obs_key_source==='panel'?'من اللوحة':'—';
+ document.getElementById('obskey').innerHTML=pill+'<span class="mut">'+s.obs_key_masked+' · '+src+'</span>';
+ document.getElementById('pwmsg').textContent=s.env_password?'كلمة السر جاية من متغير DIST_PASSWORD على Railway — امسحه لو عايز تغيرها من هنا.':'';}
+document.getElementById('obskeysave').onclick=async()=>{const v=document.getElementById('obskeyin').value.trim();
+ if(v.length<6){document.getElementById('obskeymsg').textContent='المفتاح لازم ٦ حروف على الأقل.';return}
+ const r=await j('/api/obs-key',{method:'POST',body:JSON.stringify({key:v})});
+ if(r.error){document.getElementById('obskeymsg').textContent='مرفوض: '+r.error;return}
+ document.getElementById('obskeyin').value='';
+ document.getElementById('obskeymsg').textContent='اتحفظ. الاستقبال بياخده في ثانية — مش محتاج إعادة تشغيل.';loadSettings()};
+document.getElementById('obskeyreveal').onclick=async()=>{const r=await j('/api/obs-key');
+ document.getElementById('obskeymsg').textContent=r.key?('المفتاح: '+r.key):'مفيش مفتاح محدد.'};
+document.getElementById('pwsave').onclick=async()=>{const cur=document.getElementById('pwcur').value,next=document.getElementById('pwnew').value,conf=document.getElementById('pwnew2').value;
+ const r=await j('/api/panel-password',{method:'POST',body:JSON.stringify({current:cur,next:next,confirm:conf})});
+ document.getElementById('pwmsg').textContent=r.ok?'اتغيرت كلمة السر.':('مرفوض: '+(r.error||'فشل'));
+ if(r.ok){document.getElementById('pwcur').value='';document.getElementById('pwnew').value='';document.getElementById('pwnew2').value=''}};
+loadSettings();
 refresh();setInterval(refresh,3000);
 </script>` : `
 <div class="card"><div class="mut" style="margin-bottom:8px">دخول لوحة التوزيع</div>
@@ -418,14 +514,101 @@ refresh();setInterval(refresh,3000);
 <div id="err" class="mut" style="margin-top:8px;color:#ffb3c4"></div></div>`}
 </main></body></html>`;
 
+// ------------------------------------------------------------ setup page --
+// Served only while no panel password exists. Once one is stored this route
+// answers 404 for good.
+const SETUP_PAGE = (nonce, err) => `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>تهيئة اللوحة</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#c9a227;--bg:#0e1526;--card:#152039;--txt:#e9eef8;--mut:#93a3bf}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Segoe UI",Tahoma,sans-serif;background:var(--bg);color:var(--txt)}
+header{background:var(--navy);border-bottom:3px solid var(--gold);padding:14px 20px}
+h1{font-size:18px;margin:0}main{padding:18px;max-width:520px;margin:0 auto}
+.card{background:var(--card);border:1px solid #24314f;border-radius:10px;padding:16px}
+label{font-size:12px;color:var(--mut);display:block;margin:10px 0 4px}
+input{background:#0b1220;border:1px solid #2a3a5e;color:var(--txt);border-radius:7px;padding:10px;width:100%}
+button{background:var(--gold);color:#12100a;border:0;border-radius:7px;padding:10px 16px;font-weight:700;cursor:pointer;margin-top:14px;width:100%}
+.mut{color:var(--mut);font-size:12px}.err{color:#ffb3c4;font-size:13px;margin-top:10px}
+</style></head><body>
+<header><h1>تهيئة اللوحة — مرة واحدة</h1></header>
+<main><div class="card">
+<div class="mut">مفيش كلمة سر للوحة لحد دلوقتي. حدد كلمة سر دلوقتي، وهتستخدمها في الدخول بعد كده. الصفحة دي بتختفي بعد ما تحددها.</div>
+<form method="post" action="/setup">
+<input type="hidden" name="nonce" value="${nonce}">
+<label>كود التهيئة (في سجل النشر — السطر اللي بيبدأ بـSETUP_CODE)</label><input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
+<label>كلمة السر الجديدة (٦ حروف على الأقل)</label><input type="password" name="password" autofocus autocomplete="new-password">
+<label>تأكيد كلمة السر</label><input type="password" name="confirm" autocomplete="new-password">
+<button type="submit">حفظ ودخول</button>
+</form>
+${err ? `<div class="err">${err}</div>` : ''}
+</div></main></body></html>`;
+
 // -------------------------------------------------------------- http app --
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
 
   if (req.method === 'GET' && p === '/healthz') {
-    return send(res, 200, { ok: true, running: state.running, source: source.available, uptime_s: Math.round((Date.now() - startedAt) / 1000) });
+    return send(res, 200, {
+      ok: true,
+      running: state.running,
+      source: source.available,
+      uptime_s: Math.round((Date.now() - startedAt) / 1000),
+      password_set: hasPanelPassword(),
+      obs_key_set: Boolean(obsKey()),
+    });
   }
+
+  // ---- first run: no panel password yet, so nothing but the setup form ------
+  if (!hasPanelPassword()) {
+    if (p === '/setup' && req.method === 'GET') {
+      return send(res, 200, SETUP_PAGE(setupNonce, ''), 'text/html; charset=utf-8');
+    }
+    if (p === '/setup' && req.method === 'POST') {
+      if (!originOk(req)) { log('setup_blocked', { reason: 'origin' }); return send(res, 403, { error: 'bad_origin' }); }
+      const ip = clientIp(req);
+      const body = await readBody(req);
+      const nonce = String(body.nonce || '');
+      const pw = typeof body.password === 'string' ? body.password : '';
+      const conf = typeof body.confirm === 'string' ? body.confirm : '';
+      const bad = (msg) => {
+        setupNonce = crypto.randomBytes(24).toString('hex');
+        log('setup_rejected', { reason: msg, ip });
+        return send(res, 400, SETUP_PAGE(setupNonce, msg), 'text/html; charset=utf-8');
+      };
+      if (loginBlocked(ip)) {
+        log('setup_rejected', { reason: 'rate_limited', ip });
+        return send(res, 429, SETUP_PAGE(setupNonce, 'محاولات كتير — استنى 10 دقايق.'), 'text/html; charset=utf-8');
+      }
+      if (nonce !== setupNonce) return bad('الصفحة قديمة — حملها تاني.');
+      if (!setupCodeOk(body.code)) {
+        noteLoginFail(ip);
+        setupNonce = crypto.randomBytes(24).toString('hex');
+        log('setup_rejected', { reason: 'bad_code', ip });
+        return send(res, 403, SETUP_PAGE(setupNonce, 'كود التهيئة غلط أو ناقص.'), 'text/html; charset=utf-8');
+      }
+      if (pw.length < 6) return bad('كلمة السر لازم ٦ حروف على الأقل.');
+      if (pw !== conf) return bad('التأكيد مش مطابق.');
+      setPanelPassword(pw);
+      setupNonce = crypto.randomBytes(24).toString('hex');
+      setupCode = ''; // dead: /setup is gone from here on
+      const { token } = newSession();
+      log('panel_password_set', { via: 'setup', ip });
+      res.writeHead(302, { 'set-cookie': 'dist=' + token + '; Path=/; HttpOnly; SameSite=Lax' + cookieFlags(req), location: '/', 'cache-control': 'no-store' });
+      return res.end();
+    }
+    if (req.method === 'GET') {
+      res.writeHead(302, { location: '/setup', 'cache-control': 'no-store' });
+      return res.end();
+    }
+    return send(res, 409, { error: 'setup_required' });
+  }
+
+  // password exists: the setup route is gone for good
+  if (p === '/setup') return send(res, 404, { error: 'not_found' });
+
   if (req.method === 'GET' && p === '/') return send(res, 200, PAGE(authed(req)), 'text/html; charset=utf-8');
 
   if (req.method === 'POST' && p === '/login') {
@@ -437,7 +620,7 @@ const server = http.createServer(async (req, res) => {
     }
     const body = await readBody(req);
     const pw = typeof body.password === 'string' ? body.password : '';
-    if (pw && pw.length === cfg.password.length && crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(cfg.password))) {
+    if (pw && verifyPanelPassword(pw)) {
       const { token } = newSession();
       res.writeHead(302, { 'set-cookie': 'dist=' + token + '; Path=/; HttpOnly; SameSite=Lax' + cookieFlags(req), location: '/' });
       log('login_ok', { ip });
@@ -458,6 +641,52 @@ const server = http.createServer(async (req, res) => {
       log('request_blocked', { reason: 'csrf', path: p });
       return send(res, 403, { error: 'bad_csrf' });
     }
+  }
+
+  if (req.method === 'GET' && p === '/api/settings') {
+    return send(res, 200, {
+      csrf: sess.csrf,
+      env_password: envPasswordSet,
+      has_obs_key: Boolean(obsKey()),
+      obs_key_masked: maskKey(obsKey()),
+      obs_key_source: obsKeySource(),
+      obs_key_updated_at: settings.obs.updated_at,
+      panel_password_updated_at: settings.panel.updated_at,
+      shared_file: settingsStore.fileOf(cfg.dataDir),
+    });
+  }
+
+  // the key itself, only to an authenticated session and only on demand
+  if (req.method === 'GET' && p === '/api/obs-key') {
+    log('obs_key_revealed', { ip: clientIp(req) });
+    return send(res, 200, { key: obsKey(), source: obsKeySource() });
+  }
+
+  if (req.method === 'POST' && p === '/api/obs-key') {
+    const body = await readBody(req);
+    const key = String(body.key || '').trim();
+    if (key.length < 6) return send(res, 400, { error: 'key_too_short' });
+    if (process.env.OBS_PASSWORD) return send(res, 409, { error: 'env_override' });
+    setObsKey(key);
+    log('obs_key_set', { len: key.length });
+    return send(res, 200, { ok: true });
+  }
+
+  if (req.method === 'POST' && p === '/api/panel-password') {
+    const body = await readBody(req);
+    const current = typeof body.current === 'string' ? body.current : '';
+    const next = typeof body.next === 'string' ? body.next : '';
+    const confirm = typeof body.confirm === 'string' ? body.confirm : '';
+    const ip = clientIp(req);
+    if (envPasswordSet) return send(res, 409, { error: 'env_override' });
+    if (!verifyPanelPassword(current)) { log('panel_password_change_fail', { reason: 'bad_current', ip }); return send(res, 403, { error: 'bad_current' }); }
+    if (next.length < 6) return send(res, 400, { error: 'too_short' });
+    if (next !== confirm) return send(res, 400, { error: 'confirm_mismatch' });
+    setPanelPassword(next);
+    // every other session is invalidated; this one stays signed in
+    for (const [tok, s] of sessions) if (s !== sess) sessions.delete(tok);
+    log('panel_password_changed', { ip });
+    return send(res, 200, { ok: true });
   }
 
   if (req.method === 'POST' && p === '/api/logout') {
@@ -560,6 +789,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ------------------------------------------------------------------- boot --
+if (setupCode) {
+  // exactly one line, once, and only while the panel has no password yet
+  process.stdout.write('SETUP_CODE=' + setupCode + '\n');
+}
 log('boot', {
   port: cfg.port,
   mediator_api: cfg.api,
@@ -568,6 +801,12 @@ log('boot', {
   destinations: state.destinations.length,
   running: state.running,
   state_file: STATE_FILE,
+  settings_file: settingsStore.fileOf(cfg.dataDir),
+  panel_password_set: hasPanelPassword(),
+  panel_password_source: envPasswordSet ? 'env' : (settings.panel.hash ? 'panel' : 'none'),
+  setup_required: Boolean(setupCode),
+  obs_key_set: Boolean(obsKey()),
+  obs_key_source: obsKeySource(),
 });
 
 setInterval(() => { rotateLog(); }, 60000);
