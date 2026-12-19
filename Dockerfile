@@ -39,7 +39,6 @@ ENV NODE_ENV=production \
     TZ=Africa/Cairo
 
 RUN mkdir -p /data
-VOLUME ["/data"]
 
 EXPOSE 8080 1936
 
