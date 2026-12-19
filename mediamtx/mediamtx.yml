@@ -1,19 +1,19 @@
 ###############################################
 # MediaMTX - persistent stream mediator
-# Internal only: no public domain, no TCP proxy.
+# Internal only: loopback inside the container. No public port, no TCP proxy.
 ###############################################
 logLevel: info
 logDestinations: [stdout]
 
 api: yes
-apiAddress: :9997
+apiAddress: 127.0.0.1:9997
 metrics: no
 pprof: no
 playback: no
 
 rtsp: no
 rtmp: yes
-rtmpAddress: :1935
+rtmpAddress: 127.0.0.1:1935
 hls: no
 webrtc: no
 srt: no
