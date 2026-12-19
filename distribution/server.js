@@ -97,26 +97,11 @@ function setObsKey(key) {
 // single-use token for the first-run form; rotated after every attempt
 let setupNonce = crypto.randomBytes(24).toString('hex');
 
-// One-time setup code: printed once at boot while no password exists, required
-// by /setup, and dead the moment a password is stored. Without it anyone who
-// finds the public URL first could take the panel and its destination keys.
-const SETUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
-function newSetupCode() {
-  const bytes = crypto.randomBytes(12);
-  let out = '';
-  for (let i = 0; i < 12; i++) out += SETUP_ALPHABET[bytes[i] % SETUP_ALPHABET.length];
-  return out.slice(0, 4) + '-' + out.slice(4, 8) + '-' + out.slice(8, 12);
-}
-function normalizeSetupCode(v) {
-  return String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-}
-function setupCodeOk(input) {
-  if (!setupCode) return false;
-  const a = Buffer.from(normalizeSetupCode(input));
-  const b = Buffer.from(normalizeSetupCode(setupCode));
-  return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
-}
-let setupCode = hasPanelPassword() ? '' : newSetupCode();
+// Setup is open exactly while the panel has no password: no setup code, because
+// reading one out of a deploy log is a wall the owner cannot climb from a phone.
+// The route keeps its other guards — same-origin POST, single-use nonce, the
+// per-IP limiter — and it is gone for good the moment a password exists.
+let setupOpen = !hasPanelPassword();
 
 // ---------------------------------------------------------------- logging --
 const ring = [];
@@ -537,7 +522,6 @@ button{background:var(--gold);color:#12100a;border:0;border-radius:7px;padding:1
 <div class="mut">مفيش كلمة سر للوحة لحد دلوقتي. حدد كلمة سر دلوقتي، وهتستخدمها في الدخول بعد كده. الصفحة دي بتختفي بعد ما تحددها.</div>
 <form method="post" action="/setup">
 <input type="hidden" name="nonce" value="${nonce}">
-<label>كود التهيئة (في سجل النشر — السطر اللي بيبدأ بـSETUP_CODE)</label><input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
 <label>كلمة السر الجديدة (٦ حروف على الأقل)</label><input type="password" name="password" autofocus autocomplete="new-password">
 <label>تأكيد كلمة السر</label><input type="password" name="confirm" autocomplete="new-password">
 <button type="submit">حفظ ودخول</button>
@@ -583,17 +567,11 @@ const server = http.createServer(async (req, res) => {
         return send(res, 429, SETUP_PAGE(setupNonce, 'محاولات كتير — استنى 10 دقايق.'), 'text/html; charset=utf-8');
       }
       if (nonce !== setupNonce) return bad('الصفحة قديمة — حملها تاني.');
-      if (!setupCodeOk(body.code)) {
-        noteLoginFail(ip);
-        setupNonce = crypto.randomBytes(24).toString('hex');
-        log('setup_rejected', { reason: 'bad_code', ip });
-        return send(res, 403, SETUP_PAGE(setupNonce, 'كود التهيئة غلط أو ناقص.'), 'text/html; charset=utf-8');
-      }
       if (pw.length < 6) return bad('كلمة السر لازم ٦ حروف على الأقل.');
       if (pw !== conf) return bad('التأكيد مش مطابق.');
       setPanelPassword(pw);
       setupNonce = crypto.randomBytes(24).toString('hex');
-      setupCode = ''; // dead: /setup is gone from here on
+      setupOpen = false; // dead: /setup is gone from here on
       const { token } = newSession();
       log('panel_password_set', { via: 'setup', ip });
       res.writeHead(302, { 'set-cookie': 'dist=' + token + '; Path=/; HttpOnly; SameSite=Lax' + cookieFlags(req), location: '/', 'cache-control': 'no-store' });
@@ -789,9 +767,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ------------------------------------------------------------------- boot --
-if (setupCode) {
-  // exactly one line, once, and only while the panel has no password yet
-  process.stdout.write('SETUP_CODE=' + setupCode + '\n');
+if (setupOpen) {
+  // one line, once, while the panel has no password yet — no secret in it
+  process.stdout.write('SETUP_OPEN=1 — افتح /setup وحدد كلمة السر\n');
 }
 log('boot', {
   port: cfg.port,
@@ -804,7 +782,7 @@ log('boot', {
   settings_file: settingsStore.fileOf(cfg.dataDir),
   panel_password_set: hasPanelPassword(),
   panel_password_source: envPasswordSet ? 'env' : (settings.panel.hash ? 'panel' : 'none'),
-  setup_required: Boolean(setupCode),
+  setup_required: setupOpen,
   obs_key_set: Boolean(obsKey()),
   obs_key_source: obsKeySource(),
 });
