@@ -26,6 +26,7 @@ const cfg = {
   rtmp: String(process.env.MEDIAMTX_RTMP || 'rtmp://127.0.0.1:1935').replace(/\/+$/, ''),
   sourcePath: String(process.env.SOURCE_PATH || ''),
   dataDir: String(process.env.DATA_DIR || '/data'),
+  rtmpPort: Number(process.env.RTMP_PORT || 1936),
   ffmpeg: String(process.env.FFMPEG_PATH || 'ffmpeg'),
   pollMs: Number(process.env.SOURCE_POLL_MS || 2000),
   ringBytes: Number(process.env.BUFFER_BYTES || 1572864),
@@ -86,6 +87,15 @@ function obsKey() {
 function obsKeySource() {
   if (process.env.OBS_PASSWORD) return 'env';
   return settings.obs.key ? 'panel' : 'none';
+}
+// Railway injects these two into the service as soon as a TCP proxy exists.
+// They are read per request, not at boot, so the card starts working the moment
+// the proxy is added, with no redeploy.
+function railwayTcp() {
+  const domain = String(process.env.RAILWAY_TCP_PROXY_DOMAIN || '').trim();
+  const port = String(process.env.RAILWAY_TCP_PROXY_PORT || '').trim();
+  const ready = /^[a-z0-9.-]+$/i.test(domain) && /^\d{1,5}$/.test(port);
+  return { domain, port, ready };
 }
 function setObsKey(key) {
   const next = JSON.parse(JSON.stringify(settings));
@@ -426,6 +436,8 @@ label{font-size:12px;color:var(--mut);display:block;margin-bottom:4px}
 table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:right;padding:8px;border-bottom:1px solid #223050}
 pre{background:#0a1020;border:1px solid #223050;border-radius:8px;padding:10px;max-height:260px;overflow:auto;font-size:12px;white-space:pre-wrap}
 .mut{color:var(--mut);font-size:12px}
+.val{background:#0b1220;border:1px solid #2a3a5e;border-radius:7px;padding:9px;font-size:13px;word-break:break-all;font-family:ui-monospace,Menlo,Consolas,monospace;direction:ltr;text-align:left}
+.warn{background:#3a2a10;border:1px solid #7a5a20;color:#ffd79a;border-radius:8px;padding:10px;font-size:13px;line-height:1.7}
 </style></head><body>
 <header><h1>لوحة التوزيع — خدمة مستقلة</h1><div id="hd" class="mut"></div></header>
 <main>
@@ -440,11 +452,12 @@ ${logged ? `
 <input id="durl" placeholder="rtmp://..." style="max-width:320px"><input id="dkey" placeholder="stream key" style="max-width:220px">
 <button id="add">إضافة</button></div>
 <div class="mut" style="margin-top:6px">المفتاح بيتخزن في state.json بصلاحيات 600 ومش بيظهر في اللوج.</div></div>
-<div class="card"><div class="mut" style="margin-bottom:8px">مفتاح OBS (مفتاح البث)</div>
-<div id="obskey" class="row" style="margin-bottom:8px"></div>
-<div class="row"><input id="obskeyin" placeholder="مفتاح جديد — ٦ حروف على الأقل" style="max-width:320px">
-<button id="obskeysave">حفظ المفتاح</button><button class="ghost" id="obskeyreveal">إظهار</button></div>
-<div id="obskeymsg" class="mut" style="margin-top:6px">ده المفتاح اللي بتحطه في OBS في خانة Stream Key. بيتقرأ من غير إعادة تشغيل.</div></div>
+<div class="card"><div class="mut" style="margin-bottom:10px">إعدادات OBS — القيمتين دول بالظبط هتحطهم في OBS</div>
+<div id="obsbox"></div>
+<div class="mut" style="margin-top:10px">في OBS: <span dir="ltr">Settings → Stream → Service = Custom</span> — وبعدها Server = القيمة الأولى، وStream Key = القيمة التانية.</div>
+<div class="row" style="margin-top:14px"><input id="obskeyin" placeholder="مفتاح جديد — ٦ حروف على الأقل" style="max-width:320px">
+<button id="obskeysave">حفظ المفتاح</button></div>
+<div id="obskeymsg" class="mut" style="margin-top:6px">المفتاح بيتقرأ من غير إعادة تشغيل، وأي تغيير بيسري في ثانية.</div></div>
 <div class="card"><div class="mut" style="margin-bottom:8px">كلمة سر اللوحة</div>
 <div class="row"><input id="pwcur" type="password" placeholder="الحالية" style="max-width:200px">
 <input id="pwnew" type="password" placeholder="الجديدة" style="max-width:200px">
@@ -473,24 +486,35 @@ document.getElementById('logout').onclick=async()=>{await j('/api/logout',{metho
 document.getElementById('add').onclick=async()=>{const name=dname.value.trim(),url=durl.value.trim(),key=dkey.value.trim();
  if(!name||!url)return;await j('/api/destinations',{method:'POST',body:JSON.stringify({name,url,key})});
  dname.value=durl.value=dkey.value='';refresh()};
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function fallbackCopy(txt){const t=document.createElement('textarea');t.value=txt;t.style.position='fixed';t.style.top='-1000px';document.body.appendChild(t);t.focus();t.select();try{document.execCommand('copy')}catch(e){}document.body.removeChild(t)}
+function copyVal(txt,btn){const done=()=>{const o=btn.textContent;btn.textContent='اتنسخ';setTimeout(()=>{btn.textContent=o},1600)};
+ if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done).catch(()=>{fallbackCopy(txt);done()})}else{fallbackCopy(txt);done()}}
+async function loadObs(){const s=await j('/api/obs');const box=document.getElementById('obsbox');let h='';
+ if(s.tcp_ready){
+  h+='<div class="row" style="align-items:flex-end;margin-bottom:10px"><div style="flex:1;min-width:200px"><label>Server</label><div class="val">'+esc(s.server_url)+'</div></div><button data-copy="url">نسخ</button></div>';
+ }else{
+  h+='<div class="warn">لسه مفيش TCP Proxy على الخدمة، فمفيش عنوان للبث بعد.'+
+   '<div dir="ltr" style="text-align:left;margin:8px 0;font-family:ui-monospace,Menlo,Consolas,monospace">Railway → Settings → Networking → Add TCP Proxy → Internal Port = '+s.rtmp_port+'</div>'+
+   'أول ما تضيفه، الصفحة دي هتعرض عنوان السيرفر لوحدها، من غير أي إعادة نشر.</div>';
+ }
+ h+='<div class="row" style="align-items:flex-end;margin-top:10px"><div style="flex:1;min-width:200px"><label>Stream Key</label><div class="val">'+(s.key_set?esc(s.stream_key):'<span class="mut">مفيش مفتاح محدد — حدده من الخانة اللي تحت</span>')+'</div></div>'+(s.key_set?'<button data-copy="key">نسخ</button>':'')+'</div>';
+ box.innerHTML=h;
+ const bu=box.querySelector('[data-copy="url"]');if(bu)bu.onclick=()=>copyVal(s.server_url,bu);
+ const bk=box.querySelector('[data-copy="key"]');if(bk)bk.onclick=()=>copyVal(s.stream_key,bk);}
 async function loadSettings(){const s=await j('/api/settings');
- const pill='<span class="pill '+(s.has_obs_key?'on':'off')+'">'+(s.has_obs_key?'مفتاح محدد':'مفيش مفتاح')+'</span>';
- const src=s.obs_key_source==='env'?'من متغير Railway (بيغلب كل حاجة)':s.obs_key_source==='panel'?'من اللوحة':'—';
- document.getElementById('obskey').innerHTML=pill+'<span class="mut">'+s.obs_key_masked+' · '+src+'</span>';
  document.getElementById('pwmsg').textContent=s.env_password?'كلمة السر جاية من متغير DIST_PASSWORD على Railway — امسحه لو عايز تغيرها من هنا.':'';}
 document.getElementById('obskeysave').onclick=async()=>{const v=document.getElementById('obskeyin').value.trim();
  if(v.length<6){document.getElementById('obskeymsg').textContent='المفتاح لازم ٦ حروف على الأقل.';return}
  const r=await j('/api/obs-key',{method:'POST',body:JSON.stringify({key:v})});
  if(r.error){document.getElementById('obskeymsg').textContent='مرفوض: '+r.error;return}
  document.getElementById('obskeyin').value='';
- document.getElementById('obskeymsg').textContent='اتحفظ. الاستقبال بياخده في ثانية — مش محتاج إعادة تشغيل.';loadSettings()};
-document.getElementById('obskeyreveal').onclick=async()=>{const r=await j('/api/obs-key');
- document.getElementById('obskeymsg').textContent=r.key?('المفتاح: '+r.key):'مفيش مفتاح محدد.'};
+ document.getElementById('obskeymsg').textContent='اتحفظ. الاستقبال بياخده في ثانية — مش محتاج إعادة تشغيل.';loadObs();loadSettings()};
 document.getElementById('pwsave').onclick=async()=>{const cur=document.getElementById('pwcur').value,next=document.getElementById('pwnew').value,conf=document.getElementById('pwnew2').value;
  const r=await j('/api/panel-password',{method:'POST',body:JSON.stringify({current:cur,next:next,confirm:conf})});
  document.getElementById('pwmsg').textContent=r.ok?'اتغيرت كلمة السر.':('مرفوض: '+(r.error||'فشل'));
  if(r.ok){document.getElementById('pwcur').value='';document.getElementById('pwnew').value='';document.getElementById('pwnew2').value=''}};
-loadSettings();
+loadObs();loadSettings();
 refresh();setInterval(refresh,3000);
 </script>` : `
 <div class="card"><div class="mut" style="margin-bottom:8px">دخول لوحة التوزيع</div>
@@ -634,10 +658,21 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  // the key itself, only to an authenticated session and only on demand
-  if (req.method === 'GET' && p === '/api/obs-key') {
-    log('obs_key_revealed', { ip: clientIp(req) });
-    return send(res, 200, { key: obsKey(), source: obsKeySource() });
+  // exactly what goes into OBS: the server URL from Railway's TCP proxy and
+  // the panel's stream key. Both read per request.
+  if (req.method === 'GET' && p === '/api/obs') {
+    const tcp = railwayTcp();
+    const key = obsKey();
+    return send(res, 200, {
+      tcp_ready: tcp.ready,
+      tcp_domain: tcp.domain || null,
+      tcp_port: tcp.port || null,
+      rtmp_port: cfg.rtmpPort,
+      server_url: tcp.ready ? 'rtmp://' + tcp.domain + ':' + tcp.port + '/live' : null,
+      key_set: Boolean(key),
+      stream_key: key,
+      key_source: obsKeySource(),
+    });
   }
 
   if (req.method === 'POST' && p === '/api/obs-key') {
