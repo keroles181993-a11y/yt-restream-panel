@@ -1,67 +1,59 @@
-# نشر البنية على Railway (خدمة واحدة)
+# نشر البنية المفصولة على Railway
 
-كل حاجة في **خدمة واحدة** من نفس الريبو (`yt-restream-panel`)، بملف `Dockerfile` واحد في جذر الريبو.
-جوه الحاوية التلاتة بيقوموا مع بعض عن طريق `entrypoint.js`:
+تلات خدمات في نفس المشروع، من نفس الريبو (`yt-restream-panel`)، كل خدمة بملف Dockerfile مختلف.
+الترتيب مهم: **mediamtx → ingest → distribution**.
 
-| الجزء | بيسمع على | على الإنترنت؟ | المتغيرات |
-|---|---|---|---|
-| `mediamtx` (الوسيط) | `127.0.0.1:1935` (RTMP)، `127.0.0.1:9997` (API) | **لأ** — loopback جوه الحاوية بس | مفيش |
-| `ingest` (الاستقبال) | `0.0.0.0:1936` (RTMP) | **TCP Proxy** على 1936 | `OBS_PASSWORD` |
-| `distribution` (اللوحة) | `0.0.0.0:8080` | **الدومين العام** + `/healthz` | `DIST_PASSWORD` |
-
-الترتيب والمراقبة كلها في `entrypoint.js`: بيشغّل التلاتة، بيسجّل كل سطر باسم الجزء اللي طبعه،
-وبيرجّع أي جزء وقع لوحده بتراجع بسيط (mediamtx/ingest: 10 محاولات، distribution: 5).
-لو جزء أساسي خلص محاولاته، الحاوية بتقفل بكود خطأ وRailway بيعيد تشغيلها.
+| الخدمة | فولدر / Dockerfile | المنافذ | على الإنترنت؟ | متغيرات إجبارية |
+|---|---|---|---|---|
+| `mediamtx` | `mediamtx/Dockerfile` | 1935 (RTMP)، 9997 (API) | **لأ** | مفيش |
+| `ingest` | `ingest/Dockerfile` | 1935 (RTMP)، 8080 (صحي) | TCP Proxy على 1935 بس | `OBS_PASSWORD` |
+| `distribution` | `distribution/Dockerfile` | 8080 | دومين عام (اللوحة) | `DIST_PASSWORD` |
 
 ---
 
-## 1) إنشاء الخدمة
+## 1) خدمة الوسيط `mediamtx`
 
 1. Railway → نفس المشروع → **New → GitHub Repo** → `yt-restream-panel`.
-2. **Settings → Build → Dockerfile Path** = `Dockerfile` (الجذر — مفيش مسار تاني).
-3. **Settings → Name** = `soteria` (أو أي اسم؛ الدومين العام بتاع الخدمة هو اللي هتفتحه).
-4. Deploy.
+2. الخدمة الجديدة: **Settings → Build → Dockerfile Path** = `mediamtx/Dockerfile`.
+3. **Settings → Name** = `mediamtx` (بالظبط). الاسم ده هو الدومين الداخلي اللي الخدمتين التانيين بيستخدموه.
+4. متغيرات: مفيش. (اختياري: `MTX_LOGLEVEL=info`.)
+5. **Networking:** ممنوع تعمل Generate Domain، وممنوع TCP Proxy. الخدمة داخلية بس.
+6. Deploy. أول ما تقلع هتلاقي في اللوج:
+   `[RTMP] started with listener on :1935 (TCP/RTMP)` و `[API] started with listener on :9997`.
 
-## 2) المتغيرات (Variables)
+العنوان الداخلي اللي هتستخدمه الخدمتين: `mediamtx.railway.internal:1935` (RTMP) و`mediamtx.railway.internal:9997` (API).
 
-الإجبارية بس:
+## 2) خدمة الاستقبال `ingest`
 
-| المتغير | القيمة | ملاحظة |
-|---|---|---|
-| `OBS_PASSWORD` | مفتاح البث (6 حروف على الأقل) | **إجباري** — لو مش موجود أو أقصر من 6، الحاوية بتخرج بكود 1 قبل ما تشغّل أي حاجة |
-| `DIST_PASSWORD` | كلمة سر اللوحة (6 حروف على الأقل) | **إجباري** بنفس الشرط |
+1. **New → GitHub Repo** → نفس الريبو.
+2. **Dockerfile Path** = `ingest/Dockerfile`.
+3. **Variables:**
+   - `OBS_PASSWORD` = المفتاح اللي هتحطه في OBS (6 حروف على الأقل). **إجباري** — لو مش موجود الخدمة بتخرج بكود 1 ومبتفتحش بورت.
+   - `UPSTREAM_HOST` = `mediamtx.railway.internal`
+   - `UPSTREAM_PORT` = `1935`
+   - `PORT` = `8080` (بورت `/healthz` بس — مفيش واجهة ولا تحكم)
+   - اختيارية بحدود افتراضية: `AUTH_TIMEOUT_MS=10000`، `MAX_PENDING_BYTES=1048576`، `MAX_PREAUTH_BYTES=2097152`، `MAX_CONNS=200`، `MAX_CONNS_PER_IP=20`، `MAX_CONN_RATE_PER_MIN=120`، `MAX_MESSAGE_BYTES=4194304`، `MAX_CHUNK_SIZE=1048576`، `IDLE_TIMEOUT_MS=90000`
+4. **Networking → TCP Proxy** → Port = `1935`. Railway هيديك `host:port` عام.
+5. Deploy. اللوج بيقول `rtmp_listening` ومعاه `password_set:true` (من غير ما يطبع المفتاح).
 
-الافتراضيات جوه الصورة (مش لازم تكتبها):
+عنوان OBS هيكون: `rtmp://<tcp-host>:<tcp-port>/live` والمفتاح لوحده في خانة Stream Key.
 
-```
-UPSTREAM_HOST=127.0.0.1
-UPSTREAM_PORT=1935
-MEDIAMTX_API=http://127.0.0.1:9997
-MEDIAMTX_RTMP=rtmp://127.0.0.1:1935
-RTMP_PORT=1936
-PORT=8080
-DATA_DIR=/data
-TZ=Africa/Cairo
-```
+## 3) خدمة التوزيع `distribution`
 
-- `RTMP_PORT` لازم يختلف عن `UPSTREAM_PORT`، وإلا الحاوية بتخرج بخطأ واضح في اللوج.
-- متغيرات اختيارية بحدود افتراضية: `AUTH_TIMEOUT_MS=10000`، `MAX_PENDING_BYTES=1048576`،
-  `MAX_PREAUTH_BYTES=2097152`، `MAX_CONNS=200`، `MAX_CONNS_PER_IP=20`، `MAX_CONN_RATE_PER_MIN=120`،
-  `MAX_MESSAGE_BYTES=4194304`، `MAX_CHUNK_SIZE=1048576`، `IDLE_TIMEOUT_MS=90000` (الاستقبال)؛
-  `SOURCE_PATH`، `SOURCE_POLL_MS=2000`، `FFMPEG_PATH=ffmpeg`، `BUFFER_BYTES=1572864`،
-  `STANDBY_TEXT` («سنعود قريبًا»)، `STANDBY_SIZE=1280x720`، `STANDBY_FPS=25`، `STANDBY_BITRATE=600k`،
-  `STANDBY_COLOR=0x0b1f3a`، `STANDBY_FONT` (اللوحة).
+1. **New → GitHub Repo** → نفس الريبو.
+2. **Dockerfile Path** = `distribution/Dockerfile`.
+3. **Variables:**
+   - `DIST_PASSWORD` = كلمة سر لوحة التوزيع (6 حروف على الأقل، إجبارية).
+   - `MEDIAMTX_API` = `http://mediamtx.railway.internal:9997`
+   - `MEDIAMTX_RTMP` = `rtmp://mediamtx.railway.internal:1935`
+   - `DATA_DIR` = `/data`
+   - `PORT` = `8080`
+   - اختيارية: `SOURCE_PATH` (تثبيت مسار المصدر بدل الاكتشاف التلقائي)، `SOURCE_POLL_MS=2000`، `FFMPEG_PATH=ffmpeg`، `BUFFER_BYTES=1572864` (حجم البافر المشترك)، `STANDBY_TEXT` (نص الشاشة، افتراضي «سنعود قريبًا»)، `STANDBY_SIZE=1280x720`، `STANDBY_FPS=25`، `STANDBY_BITRATE=600k`، `STANDBY_COLOR=0x0b1f3a`، `STANDBY_FONT` (مسار خط للـdrawtext)
+4. **Volume** → Mount path = `/data` (الحالة والسجلات بتفضل بعد أي إعادة نشر).
+5. **Networking → Generate Domain** (دي اللوحة اللي هتفتحها).
+6. Deploy.
 
-## 3) الشبكة
-
-1. **Networking → Generate Domain** → ده عنوان اللوحة (`/`). الـ`/healthz` على نفس البورت.
-2. **Networking → TCP Proxy** → Port = `1936` (نفس `RTMP_PORT`). Railway هيديك `host:port` عام.
-3. مفيش أي دومين أو proxy على 1935 أو 9997 — دول جوه الحاوية على loopback بس.
-
-## 4) Volume
-
-**Volume → Mount path = `/data`** — حالة اللوحة (`/data/dist/state.json`) وسجلاتها
-(`/data/dist/logs/distribution.log`) بتفضل بعد أي إعادة نشر.
+اللوحة مش محتاجة مفتاح OBS خالص: بتسأل الوسيط عن المسار الشغال وتسحب منه.
 
 ---
 
@@ -73,52 +65,30 @@ TZ=Africa/Cairo
 
 ## إعداد المقاصد في اللوحة
 
-1. افتح دومين الخدمة، ادخل بـ`DIST_PASSWORD`.
+1. افتح دومين خدمة التوزيع، ادخل بـ`DIST_PASSWORD`.
 2. ضيف يوتيوب: `rtmp://a.rtmp.youtube.com/live2` + الـstream key.
 3. ضيف فيسبوك: `rtmps://live-api-s.facebook.com:443/rtmp` + الـstream key.
 4. فعّل الاتنين، وابث من OBS. اللوحة هتوريك المصدر متاح + حالة كل مقصد.
 
 ## ملاحظات تشغيل
 
-- **إعادة النشر بتقطع البث** — الخدمة واحدة، فكل حاجة بتقوم من الأول مع بعضها.
-- **تغيير `OBS_PASSWORD`** = إعادة نشر الخدمة. المفتاح بيتقرأ مرة واحدة عند القيام.
-- السجلات: لوج واحد للخدمة، كل سطر مبدوء باسم الجزء (`mediamtx` / `ingest` / `dist`)،
-  وبرضه `distribution` بيكتب في `/data/dist/logs/distribution.log` (بيتدور عند 2 ميجا).
-- الحالة: `/data/dist/state.json` بصلاحيات 600 — مفيش أي مفتاح في اللوج، وأي مفتاح بيظهر في اللوحة متقنّع.
-- التوزيع بيسحب من الوسيط **مرة واحدة** بعملية قارئ واحدة، وكل وجهة عملية ffmpeg مستقلة بتقرا من pipe.
-  لو المصدر اتقطع، الوجهتين بيفضلوا على نفس الجلسة بشاشة «سنعود قريبًا»، وأول ما يرجع المصدر بيكمّلوا
-  على نفس العملية (مفيش reconnect).
-- **مخاطر متبقية (مش مغطاة بالكود):** مفتاح البث بيتبعت لـffmpeg كجزء من عنوان المقصد في سطر الأوامر،
-  فبيظهر في `ps` جوه الحاوية. مفيش طريقة نظيفة في ffmpeg تمرر عنوان RTMP من ملف أو من stdin.
-  التخفيف: حاوية مخصصة للخدمة، مفيش وصول شل لحد تاني، ومفيش لوج بيكتب العنوان.
-  سجل التوزيع بيمسح أي مفتاح مقصد من أي سطر قبل كتابته.
-
-## الرجوع للوحة القديمة
-
-اللوحة القديمة (`server.js`، `lib/`، `public/`، `test/`) اتشالت في كوميت واحد وموجودة كاملة في
-`462646d`. الرجوع ليها كوميت واحد:
-
-```bash
-git revert --no-edit <commit-اللي شالها>   # أو
-git checkout 462646d -- . && git commit -m "restore the old panel"
-```
-
-بعد الرجوع لازم ترجّع إعدادات Railway القديمة (تلات خدمات + Dockerfile لكل واحدة) زي ما كانت.
+- **تغيير `OBS_PASSWORD`** = إعادة نشر خدمة `ingest` بس. خدمة التوزيع مش متأثرة لأنها بتلقط المسار من الوسيط.
+- **إعادة نشر أو إيقاف `distribution`** ما بيأثرش على الاستقبال ولا على الوسيط. لما ترجع بتسحب تاني من نفس البث خلال أقل من ثانية من الـboot.
+- **إعادة نشر `mediamtx`** بتقطع البث (كل حاجة بتعدي منه) — متعملهاش أثناء بث شغال.
+- التوزيع بيسحب من الوسيط **مرة واحدة** بعملية قارئ واحدة، وكل وجهة عملية ffmpeg مستقلة بتقرا من pipe. لو المصدر اتقطع، الوجهتين بيفضلوا على نفس الجلسة بشاشة «سنعود قريبًا»، وأول ما يرجع المصدر بيكمّلوا على نفس العملية (مفيش reconnect).
+- السجلات منفصلة: كل خدمة ليها لوج Railway بتاعها، والتوزيع بيكتب كمان في `/data/dist/logs/distribution.log` (بيتدور عند 2 ميجا).
+- الحالة منفصلة: `/data/dist/state.json` بصلاحيات 600 — مفيش أي مفتاح في اللوج، وأي مفتاح بيظهر في اللوحة متقنّع.
+- مفيش أي كلمة سر أو مفتاح بيتطبع في لوج أي خدمة.
+- **مخاطر متبقية (مش مغطاة بالكود):** مفتاح البث بيتبعت لـffmpeg كجزء من عنوان المقصد في سطر الأوامر، فبيظهر في `ps` جوه الحاوية. مفيش طريقة نظيفة في ffmpeg تمرر عنوان RTMP من ملف أو من stdin. التخفيف: حاوية مخصصة للخدمة، مفيش وصول شل لحد تاني، ومفيش لوج بيكتب العنوان. لو ده مش كفاية، الحل الجذري إن ffmpeg يتشغل كـwrapper بيقرا الـURL من متغير بيئة — وده كود زيادة مش مطلوب دلوقتي. سجل التوزيع بيمسح أي مفتاح مقصد من أي سطر قبل كتابته.
 
 ## جدول المتغيرات الكامل
 
-| الجزء | المتغير | إجباري | الافتراضي |
+| الخدمة | المتغير | إجباري | الافتراضي |
 |---|---|---|---|
-| — | `OBS_PASSWORD` | ✅ (≥6 حروف) | — |
-| — | `DIST_PASSWORD` | ✅ (≥6 حروف) | — |
-| entrypoint | `RTMP_PORT` | — | 1936 |
-| entrypoint | `UPSTREAM_HOST` / `UPSTREAM_PORT` | — | 127.0.0.1 / 1935 |
-| entrypoint | `MEDIAMTX_API` / `MEDIAMTX_RTMP` | — | `http://127.0.0.1:9997` / `rtmp://127.0.0.1:1935` |
-| distribution | `PORT` | — | 8080 |
-| distribution | `DATA_DIR` | — | /data |
-| distribution | `SOURCE_PATH` | — | (اكتشاف تلقائي) |
-| distribution | `SOURCE_POLL_MS` | — | 2000 |
-| distribution | `FFMPEG_PATH` | — | ffmpeg |
+| ingest | `OBS_PASSWORD` | ✅ (≥6 حروف) | — |
+| ingest | `UPSTREAM_HOST` / `UPSTREAM_PORT` | ✅ | — / 1935 |
+| ingest | `RTMP_PORT` | — | 1935 |
+| ingest | `PORT` (healthz) | — | 8080 |
 | ingest | `AUTH_TIMEOUT_MS` | — | 10000 |
 | ingest | `MAX_PENDING_BYTES` | — | 1048576 |
 | ingest | `MAX_PREAUTH_BYTES` | — | 2097152 |
@@ -128,3 +98,12 @@ git checkout 462646d -- . && git commit -m "restore the old panel"
 | ingest | `MAX_MESSAGE_BYTES` | — | 4194304 |
 | ingest | `MAX_CHUNK_SIZE` | — | 1048576 |
 | ingest | `IDLE_TIMEOUT_MS` | — | 90000 |
+| mediamtx | (مفيش) | — | — |
+| distribution | `DIST_PASSWORD` | ✅ (≥6 حروف) | — |
+| distribution | `MEDIAMTX_API` | ✅ | — |
+| distribution | `MEDIAMTX_RTMP` | ✅ | — |
+| distribution | `DATA_DIR` | — | /data |
+| distribution | `PORT` | — | 8080 |
+| distribution | `SOURCE_PATH` | — | (اكتشاف تلقائي) |
+| distribution | `SOURCE_POLL_MS` | — | 2000 |
+| distribution | `FFMPEG_PATH` | — | ffmpeg |
