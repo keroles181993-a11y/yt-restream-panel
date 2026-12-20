@@ -572,6 +572,22 @@ async function handle(req, res) {
       return redirect(res, notice('/overlay', 'اللوجو اتحفظ'));
     } catch (e) { return redirect(res, notice('/overlay', e.message, 'err')); }
   }
+  if (p === '/overlay/banner' && method === 'POST') {
+    const { fields, files } = await form(req);
+    const slot = String(fields.slot || 'A') === 'B' ? 'B' : 'A';
+    try {
+      if (fields.clear_banner) {
+        store.clearBanner(slot);
+        return redirect(res, notice('/overlay', 'الصورة اتشالت'));
+      }
+      const file = files.banner;
+      if (!file || !file.data) throw new Error('اختار صورة الأول');
+      const check = imagecheck.validateImage(file.data, {});
+      if (!check.ok) throw new Error(check.reason);
+      store.saveBanner(slot, file.data, check.type);
+      return redirect(res, notice('/overlay', 'الصورة اتحفظت'));
+    } catch (e) { return redirect(res, notice('/overlay', e.message, 'err')); }
+  }
   if (p === '/overlay/items/add' && method === 'POST') {
     const { fields } = await form(req);
     try { store.addTickerItem(String(fields.text || '')); return redirect(res, notice('/overlay', 'الخبر اتضاف')); }
@@ -596,7 +612,9 @@ async function handle(req, res) {
       logo_position: { key: 'logoPosition', values: ['left', 'right', 'off'] },
       logo_size: { key: 'logoSize', values: ['small', 'medium', 'large'] },
       ticker_mode: { key: 'tickerMode', values: ['off', 'scroll', 'fixed'] },
-      ticker_direction: { key: 'tickerDirection', values: ['ltr', 'rtl'] }
+      ticker_direction: { key: 'tickerDirection', values: ['ltr', 'rtl'] },
+      banner_mode: { key: 'bannerMode', values: ['on', 'off'] },
+      banner_seconds: { key: 'bannerSeconds', values: ['5', '10', '15', '20', '30'] }
     }[field];
     if (!spec) return sendJson(res, 200, { ok: false, error: 'خيار مش معروف: ' + logsafe.line(field, 40) });
     if (!spec.values.includes(value)) return sendJson(res, 200, { ok: false, error: 'قيمة مش مقبولة' });
