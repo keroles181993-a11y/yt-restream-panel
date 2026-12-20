@@ -427,18 +427,7 @@ async function handle(req, res) {
 
   // --- البدء والإيقاف
   if (p === '/start' && method === 'POST') {
-    const { fields, files } = await form(req);
-    const thumbProblem = await saveThumbFromForm(fields, files);
-    if (thumbProblem) { try { console.error('[panel] الصورة المصغرة: ' + thumbProblem); } catch { /* ignore */ } }
-    // زر «احفظ البيانات» جوه نفس الفورم: بيحفظ وخلاص، مايبدأش بث
-    if (String(fields.action || '') === 'save') {
-      store.saveVideoMeta({
-        title: String(fields.title || ''),
-        description: String(fields.description || ''),
-        privacy: String(fields.privacy || '')
-      });
-      return redirect(res, notice('/', 'بيانات الفيديو اتحفظت'));
-    }
+    const { fields } = await form(req);
     const wanted = String(fields.action || '');
     const computed = scheduler.modeFor(store.getSettings(), store.getAuth(), store.listDestinations());
     const mode = (wanted === 'full' || wanted === 'direct') ? wanted : (computed === 'full' ? 'full' : 'direct');
@@ -667,8 +656,10 @@ async function handle(req, res) {
     if (fields.google_client_secret) patch.googleClientSecret = String(fields.google_client_secret || '').trim();
     if (fields.clear_client_secret) patch.googleClientSecret = '';
     if (fields.clear_stream_key) patch.streamKey = '';
-    if (fields.reconnect_max !== undefined) patch.reconnectMax = Math.max(1, Math.min(20, Number(fields.reconnect_max) || 3));
-    if (fields.reconnect_interval !== undefined) patch.reconnectIntervalSec = Math.max(2, Math.min(120, Number(fields.reconnect_interval) || 10));
+    const max = Number(fields.reconnect_max);
+    const interval = Number(fields.reconnect_interval);
+    if (String(fields.reconnect_max ?? '').trim() && Number.isInteger(max)) patch.reconnectMax = Math.max(0, Math.min(10, max));
+    if (String(fields.reconnect_interval ?? '').trim() && Number.isInteger(interval)) patch.reconnectIntervalSec = Math.max(3, Math.min(300, interval));
     store.setSettings(patch);
     return redirect(res, notice('/settings', 'الإعدادات اتحفظت'));
   }
@@ -806,39 +797,47 @@ async function handle(req, res) {
     if (!thumb || !thumb.data) return send(res, 404, 'not found');
     return send(res, 200, thumb.data, { 'Content-Type': thumb.type || 'image/png', 'Cache-Control': 'no-store' });
   }
-  if (p === '/video/apply' && method === 'POST') {
+  if (p === '/video/save' && method === 'POST') {
     const { fields, files } = await form(req);
-    const meta = {
-      title: String(fields.title || ''),
-      description: String(fields.description || ''),
-      privacy: String(fields.privacy || '')
-    };
-    store.saveVideoMeta(meta);
     const thumbProblem = await saveThumbFromForm(fields, files);
-    // لو فيه بث شغال بالوضع الكامل، بنطبّق على البث الحالي فعلاً — مش بنحفظ وخلاص
-    const live = stream.snapshot();
-    const liveId = (live && live.broadcastId && live.mode === 'full' && stream.busy()) ? live.broadcastId : null;
-    const problems = [];
-    if (thumbProblem) problems.push('الصورة: ' + thumbProblem);
-    if (liveId) {
-      try {
-        await google.updateVideo(liveId, { title: meta.title, description: meta.description, privacy: meta.privacy });
-      } catch (e) { problems.push('يوتيوب رفض تحديث البيانات: ' + logsafe.line(e.message, 160)); }
-      const thumb = store.getVideoThumb();
-      if (thumb && thumb.data) {
-        try { await google.setThumbnail(liveId, thumb.data, thumb.type); }
-        catch (e) { problems.push('يوتيوب رفض الصورة المصغرة: ' + logsafe.line(e.message, 160)); }
-      }
+    if (thumbProblem) return redirect(res, notice('/', 'الصورة: ' + thumbProblem, 'warn'));
+    store.saveVideoMeta({ title: fields.title, description: fields.description, privacy: fields.privacy });
+    return redirect(res, notice('/', 'بيانات الفيديو اتحفظت'));
+  }
+  if (p === '/video/apply' && method === 'POST') {
+    const { fields } = await form(req);
+    if (typeof fields.title !== 'string' || !fields.title.trim() || typeof fields.description !== 'string' ||
+        !['private', 'unlisted', 'public'].includes(fields.privacy)) {
+      return sendJson(res, 400, { ok: false, reason: 'لازم تبعت العنوان والوصف واختيار الخصوصية.' });
     }
-    const message = problems.length
-      ? ('اتحفظ، بس ' + problems.join(' — '))
-      : (liveId ? 'البيانات اتطبقت على البث الحالي' : 'بيانات الفيديو اتحفظت');
-    if (String(fields.json || '') === '1') return sendJson(res, 200, { ok: !problems.length, applied: !!liveId, problems, url: '/' });
-    return redirect(res, notice('/', message, problems.length ? 'err' : 'ok'));
+    const live = stream.snapshot();
+    const stillLive = () => {
+      const current = stream.snapshot();
+      return current.status === 'live' && current.mode === 'full' && current.broadcastId === live.broadcastId;
+    };
+    if (!live.broadcastId || !stillLive()) {
+      return sendJson(res, 409, { ok: false, reason: 'مفيش بث يوتيوب شغال بالوضع الكامل دلوقتي.' });
+    }
+    try {
+      await google.updateVideo(live.broadcastId, {
+        title: fields.title, description: fields.description, privacy: fields.privacy, stillLive
+      });
+      return sendJson(res, 200, { ok: true });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, reason: logsafe.line(e.message, 160) || 'تعذّر تطبيق البيانات على البث.' });
+    }
   }
   if (p === '/video/check' && (method === 'POST' || method === 'GET')) {
-    try { const r = await google.channelStatus(); return sendJson(res, 200, r); }
-    catch (e) { return sendJson(res, 200, { ok: false, reason: e.message }); }
+    try {
+      const channel = await google.channelStatus();
+      if (!channel.id) return sendJson(res, 200, { ok: false, reason: 'مفيش قناة يوتيوب متاحة للحساب المربوط.' });
+      const scopes = await google.grantedScopes();
+      const canWrite = ['youtube', 'youtube.force-ssl', 'youtubepartner'].some(scope =>
+        scopes.includes('https://www.googleapis.com/auth/' + scope));
+      return sendJson(res, 200, { ok: true, channel: { title: channel.title }, canWrite });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, reason: logsafe.line(e.message, 160) || 'مش قادر أتأكد من ربط يوتيوب.' });
+    }
   }
 
   // --- جوجل
