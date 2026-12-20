@@ -26,6 +26,31 @@ const google = require('./lib/google');
 const logsafe = require('./lib/logsafe');
 
 const PORT = Number(process.env.PORT || 8080);
+
+// --- نظام OBS الجديد تحت /obs -------------------------------------------------
+// بيتقدّم من نفس الدومين عن طريق بروكسي داخلي لخدمة على 127.0.0.1.
+// مفيش أي تغيير في سلوك اللوحة القديمة: المسار ده بس هو اللي بيتحوّل.
+const OBS_BASE = '/obs';
+const OBS_HOST = '127.0.0.1';
+const OBS_PORT = Number(process.env.OBS_PORT || 18080);
+
+function proxyObs(req, res) {
+  const headers = Object.assign({}, req.headers);
+  headers.host = req.headers.host || (OBS_HOST + ':' + OBS_PORT);
+  const up = http.request({ host: OBS_HOST, port: OBS_PORT, method: req.method, path: req.url, headers }, (ur) => {
+    res.writeHead(ur.statusCode || 502, ur.headers);
+    ur.pipe(res);
+  });
+  up.on('error', () => {
+    if (res.headersSent) return res.end();
+    res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">'
+      + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>نظام OBS</title></head>'
+      + '<body style="font-family:system-ui;padding:40px;text-align:center;background:#0e1526;color:#e9eef8">'
+      + '<h2>نظام OBS بيقوم دلوقتي…</h2><p>حدّث الصفحة بعد ثانية.</p></body></html>');
+  });
+  req.pipe(up);
+}
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_COOKIE = 'soteria_session';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
@@ -192,6 +217,11 @@ async function handle(req, res) {
   const p = url.pathname;
   const q = url.searchParams;
   const method = req.method || 'GET';
+
+  // --- الجديدة: كل /obs بيروح لنظام OBS، وكل حاجة تانية زي ما هي بالظبط
+  if (p === OBS_BASE || p.startsWith(OBS_BASE + '/')) {
+    return proxyObs(req, res);
+  }
 
   // --- صحة الخدمة وهوية البناء (من غير تسجيل دخول)
   if (p === '/healthz') {
