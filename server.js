@@ -157,6 +157,21 @@ async function form(req, limit) {
   return multipart.parseUrlEncoded(raw);
 }
 
+// الصورة المصغرة: بتتحفظ في DATA_DIR/thumbs. صورة غلط أو مرفوضة بترجع سبب بس، ومابتوقفش أي حاجة.
+async function saveThumbFromForm(fields, files) {
+  try {
+    if (fields && fields.clear_thumb) { store.clearVideoThumb(); return null; }
+    const f = files && files.thumbnail;
+    if (!f || !f.data) return null;
+    const check = imagecheck.validateImage(f.data, {});
+    if (!check.ok) throw new Error(check.reason);
+    store.saveVideoThumb(f.data, check.type);
+    return null;
+  } catch (e) {
+    return String((e && e.message) || e);
+  }
+}
+
 // ------------------------------------------------------------------ صفحات
 
 function cairoNow() {
@@ -299,6 +314,14 @@ async function handle(req, res) {
   if (method === 'POST' && !sameOrigin(req)) {
     return sendHtml(res, 403, html.messagePage('مرفوض', 'الطلب مش من نفس اللوحة.'));
   }
+  // الصلاحيات بتتطبق على السيرفر: «بث فقط» بيبدأ ويوقف البث، وكل تعديل تاني لصاحب اللوحة
+  if (method === 'POST') {
+    const ownerRole = session.role === 'owner' || session.role === 'full';
+    const broadcastOnly = p === '/start' || p === '/stop';
+    if (!ownerRole && !(session.role === 'broadcast' && broadcastOnly)) {
+      return sendHtml(res, 403, html.messagePage('مرفوض', 'الصلاحية دي مش بتسمح بالتعديل ده.'));
+    }
+  }
 
   // --- الصفحات
   if (p === '/' && method === 'GET') {
@@ -326,7 +349,8 @@ async function handle(req, res) {
   if (p === '/settings' && method === 'GET') {
     const data = pageData(req, session, {
       notice: q.get('notice'), noticeKind: q.get('kind'),
-      redirectUri: redirectUri(req), backups: store.listBackups()
+      redirectUri: redirectUri(req), backups: store.listBackups(),
+      telegram: notifycfg.status()
     });
     return sendHtml(res, 200, html.settingsPage(data));
   }
@@ -403,7 +427,9 @@ async function handle(req, res) {
 
   // --- البدء والإيقاف
   if (p === '/start' && method === 'POST') {
-    const { fields } = await form(req);
+    const { fields, files } = await form(req);
+    const thumbProblem = await saveThumbFromForm(fields, files);
+    if (thumbProblem) { try { console.error('[panel] الصورة المصغرة: ' + thumbProblem); } catch { /* ignore */ } }
     // زر «احفظ البيانات» جوه نفس الفورم: بيحفظ وخلاص، مايبدأش بث
     if (String(fields.action || '') === 'save') {
       store.saveVideoMeta({
@@ -424,7 +450,8 @@ async function handle(req, res) {
         description: String(fields.description || '') || undefined,
         privacy: String(fields.privacy || '') || undefined,
         endAt: fields.end_at ? String(fields.end_at) : undefined,
-        mode
+        mode,
+        thumbnail: store.getVideoThumb()
       });
       return redirect(res, notice('/', 'البث بدأ'));
     } catch (e) {
@@ -554,12 +581,16 @@ async function handle(req, res) {
   // --- اللوجو والشريط
   if (p === '/overlay/save' && method === 'POST') {
     const { fields } = await form(req);
-    store.setSettings({
+    const patch = {
       logoPosition: ['left', 'right', 'off'].includes(String(fields.logo_position)) ? String(fields.logo_position) : 'off',
       logoSize: ['small', 'medium', 'large'].includes(String(fields.logo_size)) ? String(fields.logo_size) : 'medium',
       tickerMode: ['off', 'scroll', 'fixed'].includes(String(fields.ticker_mode)) ? String(fields.ticker_mode) : 'off',
       tickerDirection: String(fields.ticker_direction) === 'rtl' ? 'rtl' : 'ltr'
-    });
+    };
+    // البانر كمان بيتحفظ من الفورم نفسه، عشان الاختيار يفضل حتى لو الجافاسكريبت واقف
+    if (['on', 'off'].includes(String(fields.banner_mode))) patch.bannerMode = String(fields.banner_mode);
+    if (['5', '10', '15', '20', '30'].includes(String(fields.banner_seconds))) patch.bannerSeconds = String(fields.banner_seconds);
+    store.setSettings(patch);
     return redirect(res, notice('/overlay', 'الشكل اتحفظ'));
   }
   if (p === '/overlay/logo' && method === 'POST') {
@@ -672,10 +703,6 @@ async function handle(req, res) {
       return redirect(res, notice('/settings', 'النسخة اترجعت'));
     } catch (e) { return redirect(res, notice('/settings', e.message, 'err')); }
   }
-  if (p === '/settings/restart' && method === 'POST') {
-    stream.pauseForRestart();
-    return redirect(res, notice('/', 'البث اتوقف مؤقتًا — اضغط بدء من جديد'));
-  }
 
   // --- نسخة احتياطية من غير أسرار
   if (p === '/settings/backup.json' && method === 'GET') {
@@ -718,13 +745,21 @@ async function handle(req, res) {
   if (p === '/settings/telegram/save' && method === 'POST') {
     const { fields } = await form(req);
     try {
-      const r = await notifycfg.saveAndDetect({ token: String(fields.token || ''), chat: String(fields.chat || '') });
-      return redirect(res, notice('/settings', r && r.ok === false ? (r.reason || 'مش قادر أتأكد') : 'تيليجرام اتظبط'));
+      const token = String(fields.token || '').trim();
+      const chat = String(fields.chat || '').trim();
+      // توكن + شات مكتوبين: بنحفظهم زي ما هم. من غير شات: بنجيب الشات لوحده من آخر رسالة للبوت.
+      const r = chat ? notifycfg.save(token || notifycfg.tokenOnly(), chat) : await notifycfg.saveAndDetect(token);
+      if (r && r.ok === false) return redirect(res, notice('/settings', r.error || 'مش قادر أتأكد', 'err'));
+      const hint = r && r.detected === false && r.hint ? ' — ' + r.hint : '';
+      return redirect(res, notice('/settings', 'تيليجرام اتظبط' + hint));
     } catch (e) { return redirect(res, notice('/settings', e.message, 'err')); }
   }
   if (p === '/settings/telegram/test' && method === 'POST') {
-    try { await notify.sendTest(); return redirect(res, notice('/settings', 'رسالة تجربة اتبعتت')); }
-    catch (e) { return redirect(res, notice('/settings', e.message, 'err')); }
+    try {
+      const r = await notify.sendTest();
+      if (r && r.ok === false) return redirect(res, notice('/settings', r.error || 'مش قادر أبعت', 'err'));
+      return redirect(res, notice('/settings', 'رسالة تجربة اتبعتت'));
+    } catch (e) { return redirect(res, notice('/settings', e.message, 'err')); }
   }
   if (p === '/settings/telegram/clear' && method === 'POST') {
     notifycfg.clear();
@@ -766,21 +801,53 @@ async function handle(req, res) {
   }
 
   // --- فيديو يوتيوب
+  if (p === '/video/thumb.png' && method === 'GET') {
+    const thumb = store.getVideoThumb();
+    if (!thumb || !thumb.data) return send(res, 404, 'not found');
+    return send(res, 200, thumb.data, { 'Content-Type': thumb.type || 'image/png', 'Cache-Control': 'no-store' });
+  }
   if (p === '/video/apply' && method === 'POST') {
-    const { fields } = await form(req);
-    store.saveVideoMeta({
+    const { fields, files } = await form(req);
+    const meta = {
       title: String(fields.title || ''),
       description: String(fields.description || ''),
       privacy: String(fields.privacy || '')
-    });
-    return redirect(res, notice('/', 'بيانات الفيديو اتحفظت'));
+    };
+    store.saveVideoMeta(meta);
+    const thumbProblem = await saveThumbFromForm(fields, files);
+    // لو فيه بث شغال بالوضع الكامل، بنطبّق على البث الحالي فعلاً — مش بنحفظ وخلاص
+    const live = stream.snapshot();
+    const liveId = (live && live.broadcastId && live.mode === 'full' && stream.busy()) ? live.broadcastId : null;
+    const problems = [];
+    if (thumbProblem) problems.push('الصورة: ' + thumbProblem);
+    if (liveId) {
+      try {
+        await google.updateVideo(liveId, { title: meta.title, description: meta.description, privacy: meta.privacy });
+      } catch (e) { problems.push('يوتيوب رفض تحديث البيانات: ' + logsafe.line(e.message, 160)); }
+      const thumb = store.getVideoThumb();
+      if (thumb && thumb.data) {
+        try { await google.setThumbnail(liveId, thumb.data, thumb.type); }
+        catch (e) { problems.push('يوتيوب رفض الصورة المصغرة: ' + logsafe.line(e.message, 160)); }
+      }
+    }
+    const message = problems.length
+      ? ('اتحفظ، بس ' + problems.join(' — '))
+      : (liveId ? 'البيانات اتطبقت على البث الحالي' : 'بيانات الفيديو اتحفظت');
+    if (String(fields.json || '') === '1') return sendJson(res, 200, { ok: !problems.length, applied: !!liveId, problems, url: '/' });
+    return redirect(res, notice('/', message, problems.length ? 'err' : 'ok'));
   }
-  if (p === '/video/check' && method === 'POST') {
+  if (p === '/video/check' && (method === 'POST' || method === 'GET')) {
     try { const r = await google.channelStatus(); return sendJson(res, 200, r); }
     catch (e) { return sendJson(res, 200, { ok: false, reason: e.message }); }
   }
 
   // --- جوجل
+  if (p === '/auth/google/token' && method === 'POST') {
+    // التوكن بيتجاب عند الطلب بس — مش بيتحط في الصفحة
+    const a = store.getAuth();
+    if (!a || !a.refreshToken || a.fromEnv) return sendJson(res, 200, { ok: false, reason: 'مفيش توكن محفوظ في اللوحة' });
+    return sendJson(res, 200, { ok: true, token: a.refreshToken });
+  }
   if (p === '/auth/google' && method === 'GET') {
     try { return redirect(res, google.authUrl(redirectUri(req))); }
     catch (e) { return redirect(res, notice('/settings', e.message, 'err')); }
