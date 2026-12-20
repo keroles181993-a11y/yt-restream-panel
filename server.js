@@ -432,8 +432,13 @@ async function handle(req, res) {
     }
   }
   if (p === '/stop' && method === 'POST') {
-    await stream.stop('اتوقف من اللوحة');
-    return redirect(res, notice('/', 'البث اتوقف'));
+    try {
+      await stream.stop('اتوقف من اللوحة');
+      return redirect(res, notice('/', 'البث اتوقف'));
+    } catch (e) {
+      try { await stream.stop('اتوقف من اللوحة'); } catch { /* ignore */ }
+      return redirect(res, notice('/', 'البث اتوقف', 'err'));
+    }
   }
 
   // --- المصادر
@@ -477,7 +482,7 @@ async function handle(req, res) {
         const r = await ytsource.probe(v.url, { timeoutMs: 60000, ffmpegCheck: true, readSeconds: 3 });
         return sendJson(res, 200, ytsource.resultForUi(r));
       }
-      const r = await probe.testSource(v.url, { timeoutMs: 25000 });
+      const r = await probe.testSource(v.url, { timeoutMs: 40000 });
       return sendJson(res, 200, r);
     } catch (e) {
       return sendJson(res, 200, { ok: false, reason: logsafe.line(e.message, 200) });
@@ -844,6 +849,14 @@ server.listen(PORT, () => {
   setTimeout(() => {
     stream.resumeOnBoot().catch((e) => console.log('الاستكمال مش اشتغل: ' + (e && e.message)));
   }, 8000);
+});
+
+// أي خطأ غير متوقع بيتسجل ومش بيوقّع اللوحة — قبل كده كان ممكن اللوحة تعيد التشغيل وتضيّع الجلسات
+process.on('uncaughtException', (e) => {
+  try { console.error('[panel] خطأ غير متوقع: ' + (e && e.stack ? e.stack : e)); } catch { /* ignore */ }
+});
+process.on('unhandledRejection', (e) => {
+  try { console.error('[panel] رفض غير معالج: ' + (e && e.message ? e.message : e)); } catch { /* ignore */ }
 });
 
 process.on('SIGTERM', () => {
