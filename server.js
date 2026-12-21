@@ -428,6 +428,8 @@ async function handle(req, res) {
   // --- البدء والإيقاف
   if (p === '/start' && method === 'POST') {
     const { fields } = await form(req);
+    // بث واحد بس: الزر مخفي أثناء البث، والروت نفسه بيرفض كمان
+    if (stream.busy()) return redirect(res, notice('/', 'في بث شغال بالفعل — وقفه الأول', 'err'));
     const wanted = String(fields.action || '');
     const computed = scheduler.modeFor(store.getSettings(), store.getAuth(), store.listDestinations());
     const mode = (wanted === 'full' || wanted === 'direct') ? wanted : (computed === 'full' ? 'full' : 'direct');
