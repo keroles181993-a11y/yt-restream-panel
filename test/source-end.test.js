@@ -54,6 +54,17 @@ async function main() {
     assert.strictEqual(await stream.sourceGone(''), false);
   });
 
+  await check('شارات الوجهات بترجع «متوقف» بعد الوقوف', () => {
+    // بنبني الشارات من snapshot: مفيش بث شغال، فبنختبر الدالة مباشرة على نفس الشكل
+    const legs = [
+      { id: 'a', name: 'الدير', platform: 'youtube', status: 'live', error: null, since: null },
+      { id: 'b', name: 'فيسبوك', platform: 'facebook', status: 'connecting', error: null, since: null },
+      { id: 'c', name: 'احتياطي', platform: 'facebook', status: 'error', error: 'مرفوض', since: null }
+    ];
+    stream.markLegsStopped(legs);
+    assert.deepStrictEqual(legs.map((l) => l.status), ['stopped', 'stopped', 'error']);
+  });
+
   ytsource.resolve = realResolve;
 
   if (failures.length) {
