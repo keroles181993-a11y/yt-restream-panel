@@ -662,6 +662,8 @@ async function handle(req, res) {
     const interval = Number(fields.reconnect_interval);
     if (String(fields.reconnect_max ?? '').trim() && Number.isInteger(max)) patch.reconnectMax = Math.max(0, Math.min(10, max));
     if (String(fields.reconnect_interval ?? '').trim() && Number.isInteger(interval)) patch.reconnectIntervalSec = Math.max(3, Math.min(300, interval));
+    const goneSec = Number(fields.source_gone);
+    if (String(fields.source_gone ?? '').trim() && Number.isInteger(goneSec)) patch.sourceGoneSec = Math.max(30, Math.min(1800, goneSec));
     store.setSettings(patch);
     return redirect(res, notice('/settings', 'الإعدادات اتحفظت'));
   }
