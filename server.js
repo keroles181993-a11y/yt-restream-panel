@@ -408,6 +408,7 @@ async function handle(req, res) {
     return sendJson(res, 200, {
       status: s.status, legs: s.legs, progress: s.progress, error: s.error, errorCode: s.errorCode,
       watchUrl: s.watchUrl, startedAt: s.startedAt, attempt: s.attempt, nextRetryInSec: s.nextRetryInSec,
+      auth: store.getAuthState(),
       // نفس مصدر الحقيقة للمدة اللي الكارت بيستخدمه، واللوج اللي التاب بيعرضه
       uptimeSec: s.startedAt ? Math.max(0, Math.round((Date.now() - new Date(s.startedAt).getTime()) / 1000)) : 0,
       log: Array.isArray(s.log) ? s.log.slice(-60) : [],
@@ -433,6 +434,18 @@ async function handle(req, res) {
     const wanted = String(fields.action || '');
     const computed = scheduler.modeFor(store.getSettings(), store.getAuth(), store.listDestinations());
     const mode = (wanted === 'full' || wanted === 'direct') ? wanted : (computed === 'full' ? 'full' : 'direct');
+    // في الوضع الكامل: نتأكد إن ربط يوتيوب شغال قبل أي حاجة.
+    // من غير الفحص ده كان البث بيتعمل على فيسبوك الأول وبعدين يفشل على يوتيوب،
+    // فيسيب فيديو لايف يتيم على الصفحة.
+    if (mode === 'full') {
+      try {
+        await google.accessToken();
+      } catch (e) {
+        return redirect(res, notice('/', 'مش هينفع أبث على يوتيوب: ' +
+          (logsafe.line(e.message, 160) || 'ربط القناة مش شغال') +
+          ' — اربط القناة من الإعدادات، أو ابث بوضع direct بمفتاح البث', 'err'));
+      }
+    }
     try {
       await stream.start({
         sourceId: String(fields.source_id || ''),
@@ -826,7 +839,9 @@ async function handle(req, res) {
       await google.updateVideo(live.broadcastId, {
         title: fields.title, description: fields.description, privacy: fields.privacy, stillLive
       });
-      return sendJson(res, 200, { ok: true });
+      // الصورة المصغرة كمان: لو محفوظة، بنرفعها على البث الشغال بدل ما نستنى رفعها من الصفحة
+      const thumbOk = await stream.ensureThumb(true).catch(() => false);
+      return sendJson(res, 200, { ok: true, thumb: thumbOk ? 'ok' : (store.getVideoThumb() ? 'failed' : 'none') });
     } catch (e) {
       return sendJson(res, 200, { ok: false, reason: logsafe.line(e.message, 160) || 'تعذّر تطبيق البيانات على البث.' });
     }
@@ -857,11 +872,35 @@ async function handle(req, res) {
   }
   if (p === '/auth/google/callback' && method === 'GET') {
     try {
+      // جوجل بيرجع error بدل code لما المستخدم يرفض أو الإعدادات غلط
+      const gErr = String(q.get('error') || '').trim();
+      if (gErr) {
+        const desc = String(q.get('error_description') || gErr).trim();
+        throw new Error('جوجل رفض الربط: ' + desc);
+      }
       const code = String(q.get('code') || '');
+      if (!code) throw new Error('جوجل رجع من غير كود الربط — اضغط «اربط قناة يوتيوب» وجرب تاني');
       const tokens = await google.exchangeCode(code, redirectUri(req));
+      const chk = google.checkTokens(tokens);
+      if (!chk.ok) throw new Error(chk.reason);
+      // بنسأل جوجل على اسم القناة بنفس التوكن: كده «اتوصل» معناها اتأكدنا فعلاً، مش مجرد redirect
+      google.forgetToken();
       store.setAuth(tokens);
-      return redirect(res, notice('/settings', 'يوتيوب اتوصل'));
-    } catch (e) { return redirect(res, notice('/settings', e.message, 'err')); }
+      let title = null;
+      try {
+        title = await google.getChannel();
+      } catch (e) {
+        return redirect(res, notice('/settings', 'التوكن اتحفظ، بس مش قادر أقرا القناة: ' +
+          (logsafe.line(e.message, 140) || 'خطأ غير معروف'), 'err'));
+      }
+      store.setAuth(Object.assign({}, tokens, { channelTitle: title || null }));
+      if (!title) {
+        return redirect(res, notice('/settings', 'التوكن اتحفظ، بس الحساب اللي وافقت عليه مفيهوش قناة يوتيوب — اختار الحساب الصح', 'err'));
+      }
+      return redirect(res, notice('/settings', 'يوتيوب اتوصل — القناة: ' + title));
+    } catch (e) {
+      return redirect(res, notice('/settings', logsafe.line(e.message, 220) || 'الربط فشل', 'err'));
+    }
   }
 
   return sendHtml(res, 404, html.messagePage('مش موجود', 'الصفحة دي مش موجودة.'));
@@ -885,7 +924,16 @@ function publicBackup() {
     delete s.streamKey;
     raw.settings = s;
   }
-  if (raw.auth) raw.auth = { connected: !!raw.auth.refreshToken };
+  if (raw.auth) {
+    const a = raw.auth || {};
+    raw.auth = {
+      connected: !!a.refreshToken,
+      channelTitle: a.channelTitle || null,
+      connectedAt: a.connectedAt || null,
+      expiredAt: a.expiredAt || null,
+      expiredReason: a.expiredReason || null
+    };
+  }
   raw._exportedAt = nowIso();
   raw._secrets = 'excluded';
   return raw;
