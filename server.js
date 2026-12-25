@@ -179,6 +179,23 @@ function cairoNow() {
   return new Date().toLocaleString('sv-SE', { timeZone: 'Africa/Cairo' }).slice(0, 16);
 }
 
+// اسم القناة مش بيرجع مع التوكن، فبنجيبه أول مرة بعد الربط ونحفظه.
+// محاولة كل ٥ دقايق بالكتير عشان ما نضربش يوتيوب مع كل تحديث حالة.
+let chanTitleTriedAt = 0;
+async function ensureChannelTitle() {
+  const st = store.getAuthState();
+  if (!st.connected || st.channelTitle || st.expiredAt) return st;
+  if (Date.now() - chanTitleTriedAt < 5 * 60 * 1000) return st;
+  chanTitleTriedAt = Date.now();
+  try {
+    const title = await google.getChannel();
+    if (title) store.setChannelTitle(title);
+  } catch (e) {
+    console.log('[auth] مش قادر أقرا اسم القناة: ' + logsafe.line(e.message, 160));
+  }
+  return store.getAuthState();
+}
+
 function pageData(req, session, extra) {
   const status = stream.snapshot();
   const settings = store.getSettings();
@@ -347,6 +364,7 @@ async function handle(req, res) {
     return sendHtml(res, 200, html.channelsPage(data));
   }
   if (p === '/settings' && method === 'GET') {
+    await ensureChannelTitle();
     const data = pageData(req, session, {
       notice: q.get('notice'), noticeKind: q.get('kind'),
       redirectUri: redirectUri(req), backups: store.listBackups(),
@@ -405,10 +423,11 @@ async function handle(req, res) {
   }
   if (p === '/api/status') {
     const s = stream.snapshot();
+    const authState = await ensureChannelTitle();
     return sendJson(res, 200, {
       status: s.status, legs: s.legs, progress: s.progress, error: s.error, errorCode: s.errorCode,
       watchUrl: s.watchUrl, startedAt: s.startedAt, attempt: s.attempt, nextRetryInSec: s.nextRetryInSec,
-      auth: store.getAuthState(),
+      auth: authState,
       // نفس مصدر الحقيقة للمدة اللي الكارت بيستخدمه، واللوج اللي التاب بيعرضه
       uptimeSec: s.startedAt ? Math.max(0, Math.round((Date.now() - new Date(s.startedAt).getTime()) / 1000)) : 0,
       log: Array.isArray(s.log) ? s.log.slice(-60) : [],
@@ -925,9 +944,9 @@ function publicBackup() {
     raw.settings = s;
   }
   if (raw.auth) {
-    const a = raw.auth || {};
+    const a = store.getAuthState();
     raw.auth = {
-      connected: !!a.refreshToken,
+      connected: a.connected,
       channelTitle: a.channelTitle || null,
       connectedAt: a.connectedAt || null,
       expiredAt: a.expiredAt || null,
